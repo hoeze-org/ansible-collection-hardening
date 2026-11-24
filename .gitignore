@@ -1,0 +1,4 @@
+/tests/output/
+
+# ansible-lint cache
+.ansible/

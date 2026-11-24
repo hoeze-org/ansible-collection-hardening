@@ -1,0 +1,23 @@
+---
+# Copyright (c) Ansible Project
+# GNU General Public License v3.0+ (see LICENSE or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# ansible-builder reads this file when it builds an execution environment
+# with this collection. It installs the Python packages that
+# meta/ee-requirements.txt lists and the system packages that
+# meta/ee-bindep.txt lists. The collection needs nothing on the controller
+# besides ansible-core, so both files hold only comments.
+#
+# Keep this file, although the collection has no dependencies. Without it,
+# ansible-builder reads requirements.txt and bindep.txt in the root of the
+# collection instead. A requirements.txt there usually lists test or build
+# tools, which the execution environment does not need.
+# ansible-builder documents this file at
+# https://ansible.readthedocs.io/projects/builder/en/latest/collection_metadata/
+
+version: 1
+
+dependencies:
+  python: meta/ee-requirements.txt
+  system: meta/ee-bindep.txt

@@ -1,0 +1,4 @@
+---
+# Keep in sync with the lowest ansible-core branch tested in
+# .github/workflows/ansible-test.yml.
+requires_ansible: '>=2.20.0'

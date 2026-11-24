@@ -1,0 +1,22 @@
+---
+namespace: hoeze
+name: hardening
+version: 0.1.0
+readme: README.md
+authors:
+  - Florian R. Hölzlwimmer (github.com/hoeze)
+description: Roles that harden Linux services. The sshd_crypto role restricts the algorithms of the OpenSSH server to ones without NIST curves, SHA-1 and CBC.
+license_file: LICENSE
+tags:
+  - security
+  - linux
+  - hardening
+  - ssh
+  - sshd
+  - openssh
+  - cryptography
+repository: https://github.com/hoeze-org/ansible-collection-hardening
+issues: https://github.com/hoeze-org/ansible-collection-hardening/issues
+build_ignore:
+  - .ansible
+  - .gitignore
