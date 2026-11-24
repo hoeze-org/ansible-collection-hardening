@@ -1,0 +1,10 @@
+---
+# RHEL and rebuilds such as AlmaLinux and Rocky Linux
+__sshd_crypto_supported_versions: ["9", "10"]
+__sshd_crypto_service_unit: sshd
+
+# sshd.service on RHEL 9 and 10:
+#   EnvironmentFile=-/etc/sysconfig/sshd
+#   ExecStart=/usr/sbin/sshd -D $OPTIONS
+__sshd_crypto_unit_env_file: /etc/sysconfig/sshd
+__sshd_crypto_unit_options: $OPTIONS

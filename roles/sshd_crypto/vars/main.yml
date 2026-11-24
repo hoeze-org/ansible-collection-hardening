@@ -1,0 +1,146 @@
+---
+# Values for all supported systems. The files vars/family-*.yml override them.
+# The policy is in defaults/main.yml.
+
+# sshd reads this file only if /etc/ssh/sshd_config includes sshd_config.d/*.conf.
+# Otherwise the check with "sshd -T" fails.
+# sshd uses the first value it reads for each keyword, and reads the files in
+# sshd_config.d in lexical order. "10-" sorts before the distribution files,
+# for example 40-redhat-crypto-policies.conf (RHEL 10) and 50-redhat.conf (RHEL 9).
+__sshd_crypto_dropin_path: /etc/ssh/sshd_config.d/10-hardening.conf
+
+# sshd_crypto_host_keys with each path once, in the given order. sshd loads a
+# key twice if two HostKey lines name it. Without case_sensitive, unique would
+# also drop a path that differs from an earlier one only in case.
+__sshd_crypto_host_keys: >-
+  {{ sshd_crypto_host_keys | unique(case_sensitive=true) }}
+
+# The vars files set __sshd_crypto_unit_env_file and __sshd_crypto_unit_options
+# per system: the EnvironmentFile line and the variable in ExecStart of the
+# systemd unit of sshd. The role does not read the unit, so it misses a
+# drop-in for the unit that changes these lines.
+
+# Runs a command in a transient systemd unit and returns its output and exit
+# status. --wait and --pipe need D-Bus. --pipe passes stdin, stdout and
+# stderr to systemd, and systemd-run fails if systemd may not use one of them,
+# for example because of SELinux. So stdin comes from /dev/null.
+__sshd_crypto_systemd_run: sh -c 'exec "$@" < /dev/null' sh systemd-run --quiet --wait --pipe --collect
+
+# Runs sshd with the options that the systemd unit passes. systemd reads
+# environment files with other rules than sh, for example for comments and
+# quotes. So systemd reads the file and expands the variable. The variable is
+# a separate argument, so systemd splits its value at whitespace, as in
+# ExecStart. "-p EnvironmentFile=-<file>" skips a missing file, as in the
+# unit. The transient unit runs in /, like the daemon, so relative paths in
+# the configuration resolve as for the daemon. The role appends -t (validate)
+# or -T (print the effective configuration). Tasks with the command module
+# set expand_argument_vars: false, so that the module passes $OPTIONS
+# unchanged.
+__sshd_crypto_command: >-
+  {{ __sshd_crypto_systemd_run }} -p {{ ('EnvironmentFile=-' ~ __sshd_crypto_unit_env_file) | quote }}
+  /usr/sbin/sshd {{ __sshd_crypto_unit_options | quote }}
+
+# The ListenAddress values from "sshd -T", for example "[::]:22" and "0.0.0.0:22".
+__sshd_crypto_listen: "{{ __sshd_crypto_effective.stdout_lines | select('match', '(?i)listenaddress ') | map('regex_replace', '^\\S+ ', '') | list }}"
+
+# The address and port for the connection checks. The role prefers 0.0.0.0,
+# because "sshd -T" lists [::]:22 even if IPv6 is disabled. Next comes [::],
+# then the first ListenAddress. A wildcard address becomes the loopback address.
+__sshd_crypto_check_listen: >-
+  {{ (__sshd_crypto_listen | select('match', '0\.0\.0\.0:') | list
+      + __sshd_crypto_listen | select('match', '\[::\]:') | list
+      + __sshd_crypto_listen) | first }}
+__sshd_crypto_check_port: "{{ __sshd_crypto_check_listen | regex_replace('^.*:', '') }}"
+__sshd_crypto_check_address: "{{ __sshd_crypto_check_listen | regex_replace(':[0-9]+$', '') | regex_replace('^\\[(.*)\\]$', '\\1') }}"
+__sshd_crypto_check_host: "{{ {'0.0.0.0': '127.0.0.1', '::': '::1'}.get(__sshd_crypto_check_address, __sshd_crypto_check_address) }}"
+
+# No configuration files, no known_hosts, no authentication methods: the
+# connection ends after the key exchange, usually with "Permission denied".
+# With "RefuseConnection yes" in a Match block (OpenSSH 9.9 and later), sshd
+# closes it without that message. So the checks look for
+# "SSH2_MSG_NEWKEYS received" (-v).
+__sshd_crypto_check_ssh: >-
+  /usr/bin/ssh -F /dev/null -o BatchMode=yes -o ConnectTimeout=10
+  -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o GlobalKnownHostsFile=/dev/null
+  -o PubkeyAuthentication=no -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no
+  -o GSSAPIAuthentication=no -o HostbasedAuthentication=no
+  -p {{ __sshd_crypto_check_port }} -l {{ sshd_crypto_check_user | quote }} {{ __sshd_crypto_check_host }}
+
+# The last line of ssh without the debug lines, for the error messages.
+__sshd_crypto_check_error: "{{ __sshd_crypto_check_output.stderr_lines | reject('match', 'debug[0-9]: ') | list | last | default('no output') }}"
+
+# With -vv, ssh prints the lists that sshd offers after the line
+# "peer server KEXINIT proposal", also if the key exchange fails.
+# Set __sshd_crypto_check_output to the result of ssh.
+__sshd_crypto_offer: "{{ __sshd_crypto_check_output.stderr.partition('peer server KEXINIT proposal')[2] }}"
+
+# The label of each list in the output of ssh. sshd does not offer
+# PubkeyAcceptedAlgorithms or CASignatureAlgorithms before the login, so the
+# role cannot compare them.
+__sshd_crypto_offer_labels:
+  KexAlgorithms: KEX algorithms
+  HostKeyAlgorithms: host key algorithms
+  Ciphers: ciphers stoc
+  MACs: MACs stoc
+
+# sshd adds these names to its key exchange list. RHEL also adds gss-* names
+# if GSSAPIKeyExchange is on.
+__sshd_crypto_offer_ignored: '^(ext-info-s|kex-strict-s-v00@openssh\.com|gss-.+)$'
+
+# The lists of the running sshd that differ from the role's lists, as
+# "<keyword>: <offer>". KexAlgorithms, Ciphers and MACs must match exactly.
+# sshd offers only the host key types that it has keys for. So the offered
+# host key types need only be allowed.
+__sshd_crypto_offer_differences: >-
+  {%- set ns = namespace(differences=[]) -%}
+  {%- for option in __sshd_crypto_options if option.keyword in __sshd_crypto_offer_labels -%}
+  {%-   set offered = __sshd_crypto_offer | regex_findall('debug2: ' ~ __sshd_crypto_offer_labels[option.keyword] ~ ': (\S*)')
+                      | first | default('') | split(',') | reject('match', __sshd_crypto_offer_ignored) | list -%}
+  {%-   if (option.keyword == 'HostKeyAlgorithms' and offered | difference(option.algorithms) | length > 0)
+         or (option.keyword != 'HostKeyAlgorithms' and offered != option.algorithms) -%}
+  {%-     set ns.differences = ns.differences + [option.keyword ~ ': ' ~ offered | join(',')] -%}
+  {%-   endif -%}
+  {%- endfor -%}
+  {{ ns.differences | join('; ') }}
+
+# The TrustedUserCAKeys file from "sshd -T", or "none". sshd makes the path absolute.
+__sshd_crypto_user_ca_file: >-
+  {{ __sshd_crypto_effective.stdout_lines | select('match', '(?i)trustedusercakeys ')
+     | map('regex_replace', '^\S+ ', '') | first | default('none') }}
+
+# The key types in that file: the first word of each line that is not empty
+# and not a comment.
+__sshd_crypto_user_ca_types: "{{ __sshd_crypto_user_ca_keys.content | b64decode | regex_findall('^[ \\t]*([^#\\s]\\S*)', multiline=true) | unique }}"
+
+# sshd checks the signature algorithm of the CA, not its key type. A key type
+# is covered if CASignatureAlgorithms has the same name. An RSA key (ssh-rsa)
+# can sign with rsa-sha2-512 or rsa-sha2-256, so these count as ssh-rsa.
+__sshd_crypto_ca_signatures: "{{ __sshd_crypto_options | selectattr('keyword', 'equalto', 'CASignatureAlgorithms') | map(attribute='algorithms') | flatten }}"
+__sshd_crypto_user_ca_uncovered: >-
+  {{ __sshd_crypto_user_ca_types
+     | reject('in', __sshd_crypto_ca_signatures | map('regex_replace', '^rsa-sha2-[0-9]+$', 'ssh-rsa') | list) | list }}
+
+# The RSA host keys below sshd_crypto_required_rsa_size, as
+# "<file> (<bits> bits)". For each key, ssh-keygen -l prints
+# "<bits> <fingerprint> <comment> (<type>)".
+__sshd_crypto_small_host_keys: >-
+  {%- set ns = namespace(keys=[]) -%}
+  {%- for result in __sshd_crypto_host_key_sizes.results if result.rc == 0 and result.stdout is search('\(RSA\)$') -%}
+  {%-   set bits = result.stdout.split(' ') | first | int -%}
+  {%-   if bits < sshd_crypto_required_rsa_size -%}
+  {%-     set ns.keys = ns.keys + [result.item ~ ' (' ~ bits ~ ' bits)'] -%}
+  {%-   endif -%}
+  {%- endfor -%}
+  {{ ns.keys }}
+
+# The keywords that the role sets or checks and that sshd allows in a Match
+# block. The role warns if a file sets one of them there. The role does not
+# set TrustedUserCAKeys. Its check of the CA keys reads only the
+# TrustedUserCAKeys file outside of Match blocks. PubkeyAcceptedKeyTypes is
+# the name of PubkeyAcceptedAlgorithms before OpenSSH 8.5.
+__sshd_crypto_match_keywords:
+  - PubkeyAcceptedAlgorithms
+  - PubkeyAcceptedKeyTypes
+  - CASignatureAlgorithms
+  - TrustedUserCAKeys
+  - RequiredRSASize

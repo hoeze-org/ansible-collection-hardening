@@ -1,0 +1,308 @@
+---
+# Writes the drop-in, checks it, and applies it to sshd. Rolls back on failure.
+# Input: __sshd_crypto_options from supported_algorithms.yml,
+#   sshd_crypto_check_weak_kex, and from vars/: __sshd_crypto_host_keys,
+#   __sshd_crypto_dropin_path, __sshd_crypto_privsep_dir,
+#   __sshd_crypto_command, __sshd_crypto_service_unit,
+#   __sshd_crypto_unit_env_file, __sshd_crypto_check_ssh,
+#   __sshd_crypto_check_host, __sshd_crypto_check_port,
+#   __sshd_crypto_check_error, __sshd_crypto_offer_differences,
+#   __sshd_crypto_user_ca_file, __sshd_crypto_user_ca_types,
+#   __sshd_crypto_user_ca_uncovered, __sshd_crypto_ca_signatures.
+# Output: __sshd_crypto_write, __sshd_crypto_apply,
+#   __sshd_crypto_privsep_dir_result, __sshd_crypto_user_ca_keys,
+#   __sshd_crypto_offer_report and __sshd_crypto_login_after, for the tests.
+
+# The rescue restores the hardening file with its content, mode, owner and
+# group, or removes it if it did not exist. The rescue writes a regular file,
+# also in place of a symlink. So stat follows a symlink, and the restored file
+# gets the mode, owner and group of its target.
+- name: Read the mode, owner and group of the hardening file
+  ansible.builtin.stat:
+    path: "{{ __sshd_crypto_dropin_path }}"
+    follow: true
+  register: __sshd_crypto_dropin_before
+
+- name: Save the hardening file, for a rollback
+  ansible.builtin.slurp:
+    src: "{{ __sshd_crypto_dropin_path }}"
+  register: __sshd_crypto_saved
+  when: __sshd_crypto_dropin_before.stat.exists
+
+# A registered result lasts for the whole play. Without this reset, a second
+# run of the role on the same host would read the result of the first run,
+# for example in the rescue. The apply task below replaces this value.
+- name: Reset the result of an earlier run of the role
+  ansible.builtin.set_fact:
+    __sshd_crypto_apply: {}
+
+# Also in check mode, because "sshd -t" needs the directory.
+- name: Ensure the sshd privilege separation directory exists
+  ansible.builtin.file:
+    path: "{{ __sshd_crypto_privsep_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  register: __sshd_crypto_privsep_dir_result
+  when: __sshd_crypto_privsep_dir is defined
+  check_mode: false
+
+- name: Configure sshd, and roll back if anything fails
+  block:
+    # validate runs on the file alone. sshd then uses its built-in defaults for
+    # all other keywords. It fails if none of the host keys can be loaded.
+    - name: Write the sshd hardening configuration
+      ansible.builtin.template:
+        src: 10-hardening.conf.j2
+        dest: "{{ __sshd_crypto_dropin_path }}"
+        owner: root
+        group: root
+        mode: "0600"
+        validate: /usr/sbin/sshd -t -f %s
+      register: __sshd_crypto_write
+
+    - name: Validate the full sshd configuration
+      ansible.builtin.command:
+        cmd: "{{ __sshd_crypto_command }} -t"
+        expand_argument_vars: false
+      changed_when: false
+      check_mode: false
+
+    - name: Read the effective sshd configuration
+      ansible.builtin.command:
+        cmd: "{{ __sshd_crypto_command }} -T"
+        expand_argument_vars: false
+      register: __sshd_crypto_effective
+      changed_when: false
+      check_mode: false
+
+    # "sshd -T" prints the keywords in lower case up to OpenSSH 10.3. OpenSSH
+    # 10.4 prints most of them in mixed case, for example KexAlgorithms and
+    # Macs. From 10.5, it also prints ListenAddress and Port in mixed case. So
+    # the checks ignore the case of the keywords.
+    - name: Check that sshd uses the algorithms of the role
+      ansible.builtin.assert:
+        that:
+          - __sshd_crypto_reported == item.algorithms
+        fail_msg: >-
+          "sshd -T" reports another {{ item.keyword }} than the role sets.
+          sshd ignores {{ __sshd_crypto_dropin_path }} if /etc/ssh/sshd_config has no line
+          "Include /etc/ssh/sshd_config.d/*.conf". sshd uses the first value of each keyword.
+          So a {{ item.keyword }} line wins over the role if it comes before the Include in
+          /etc/ssh/sshd_config, or if it is in a file in /etc/ssh/sshd_config.d that sorts before
+          {{ __sshd_crypto_dropin_path | basename }}. Also check the sshd options in
+          {{ __sshd_crypto_unit_env_file }}.
+          Expected {{ item.algorithms | join(',') }},
+          got {{ __sshd_crypto_reported | join(',') }}.
+        quiet: true
+      vars:
+        __sshd_crypto_reported: >-
+          {{ __sshd_crypto_effective.stdout_lines | select('match', '(?i)' ~ item.keyword ~ ' ')
+             | first | split(' ') | last | split(',') }}
+      loop: "{{ __sshd_crypto_options }}"
+      loop_control:
+        label: "{{ item.keyword }}"
+      when: not ansible_check_mode
+
+    # sshd loads the HostKey lines of all files, so the drop-in cannot override
+    # an extra HostKey line, for example one for ECDSA in sshd_config. If two
+    # files name the same key, sshd loads it twice. Clients then print
+    # "received duplicated ssh-ed25519 host key" and ignore the host keys that
+    # sshd sends after the login (UpdateHostKeys).
+    - name: Check that sshd loads only the host keys of the role
+      ansible.builtin.assert:
+        that:
+          - __sshd_crypto_reported | sort == __sshd_crypto_host_keys | sort
+        fail_msg: >-
+          sshd loads the host keys {{ __sshd_crypto_reported | join(', ') }},
+          but the role allows only {{ __sshd_crypto_host_keys | join(', ') }}, each once.
+          Remove the HostKey lines for {{ __sshd_crypto_extra_host_keys }}
+          from /etc/ssh/sshd_config or from the files in /etc/ssh/sshd_config.d
+          other than {{ __sshd_crypto_dropin_path | basename }}.
+        quiet: true
+      vars:
+        __sshd_crypto_reported: "{{ __sshd_crypto_effective.stdout_lines | select('match', '(?i)hostkey ') | map('regex_replace', '^\\S+ ', '') | list }}"
+        # The keys that the role does not allow, and the keys that sshd loads more than once
+        __sshd_crypto_extra_host_keys: >-
+          {%- for path in __sshd_crypto_reported | unique(case_sensitive=true)
+                if path not in __sshd_crypto_host_keys or __sshd_crypto_reported | select('==', path) | list | length > 1 -%}
+          {{ path }}{{ '' if loop.last else ', ' }}
+          {%- endfor -%}
+      when: not ansible_check_mode
+
+    # Also in check mode. There "sshd -T" reads the unchanged files. The role
+    # does not change TrustedUserCAKeys, so the check reads the right file.
+    - name: Read the CA keys for user certificates
+      ansible.builtin.slurp:
+        src: "{{ __sshd_crypto_user_ca_file }}"
+      register: __sshd_crypto_user_ca_keys
+      failed_when: false
+      when:
+        - __sshd_crypto_user_ca_file != 'none'
+        - __sshd_crypto_ca_signatures | length > 0
+
+    - name: Check that CASignatureAlgorithms covers the CA keys for user certificates
+      ansible.builtin.assert:
+        that:
+          - __sshd_crypto_user_ca_uncovered | length == 0
+        fail_msg: >-
+          {{ __sshd_crypto_user_ca_file }} (TrustedUserCAKeys) has CA keys of the types
+          {{ __sshd_crypto_user_ca_types | join(', ') }}. CASignatureAlgorithms of the role does
+          not cover {{ __sshd_crypto_user_ca_uncovered | join(', ') }}, so sshd would reject the
+          user certificates of these CAs. Re-key these CAs, or add their signature algorithm to
+          CASignatureAlgorithms in sshd_crypto_allowed.
+        quiet: true
+      when: __sshd_crypto_user_ca_keys.content is defined
+
+    # Detects a sshd that still runs an old configuration, for example after a
+    # failed run. Then the role applies the configuration even without a change.
+    - name: Read the offer of the running sshd, with a weak key exchange
+      ansible.builtin.command: "{{ __sshd_crypto_check_ssh }} -vv -o KexAlgorithms={{ sshd_crypto_check_weak_kex | quote }} true"
+      register: __sshd_crypto_weak_before
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Check that the connection checks reach sshd
+      ansible.builtin.assert:
+        that:
+          - "'peer server KEXINIT proposal' in __sshd_crypto_weak_before.stderr"
+        fail_msg: >-
+          The connection checks cannot reach sshd at {{ __sshd_crypto_check_host }} port
+          {{ __sshd_crypto_check_port }}, which "sshd -T" lists as ListenAddress.
+          ssh says: {{ __sshd_crypto_check_error }}.
+          The role does not reload sshd. On Ubuntu, a ListenStream in a drop-in for ssh.socket may
+          make sshd listen on another port than "sshd -T" lists. Set the port in
+          /etc/ssh/sshd_config instead.
+          From OpenSSH 9.8, PerSourcePenalties refuses an address once its penalty
+          exceeds 15 seconds, for example after many failed connections from it.
+        quiet: true
+      vars:
+        __sshd_crypto_check_output: "{{ __sshd_crypto_weak_before }}"
+
+    - name: Show the lists of the running sshd that differ from the role's lists
+      ansible.builtin.debug:
+        msg: "The running sshd offers other algorithms: {{ __sshd_crypto_offer_differences }}"
+      register: __sshd_crypto_offer_report
+      when: __sshd_crypto_offer_differences | length > 0
+      vars:
+        __sshd_crypto_check_output: "{{ __sshd_crypto_weak_before }}"
+
+    # A reload makes sshd read its configuration files again and keeps the
+    # existing SSH sessions open.
+    - name: Apply the configuration to sshd
+      ansible.builtin.service:
+        name: "{{ __sshd_crypto_service_unit }}"
+        state: reloaded
+      register: __sshd_crypto_apply
+      when: >-
+        __sshd_crypto_write is changed
+        or __sshd_crypto_offer_differences | length > 0
+      vars:
+        __sshd_crypto_check_output: "{{ __sshd_crypto_weak_before }}"
+
+    # A reload returns before sshd listens again, so the connection checks
+    # retry. The assert after each one gives the error message.
+    - name: Read the offer of the running sshd again
+      ansible.builtin.command: "{{ __sshd_crypto_check_ssh }} -vv -o KexAlgorithms={{ sshd_crypto_check_weak_kex | quote }} true"
+      register: __sshd_crypto_weak_after
+      changed_when: false
+      failed_when: false
+      until: __sshd_crypto_offer_differences | length == 0
+      retries: 10
+      delay: 1
+      ignore_errors: true
+      when: __sshd_crypto_apply is changed and not ansible_check_mode
+      vars:
+        __sshd_crypto_check_output: "{{ __sshd_crypto_weak_after }}"
+
+    - name: Check that the running sshd offers the role's lists
+      ansible.builtin.assert:
+        that:
+          - __sshd_crypto_offer_differences | length == 0
+        fail_msg: >-
+          The running sshd does not use the new configuration.
+          A connection with {{ sshd_crypto_check_weak_kex }} to {{ __sshd_crypto_check_host }}
+          port {{ __sshd_crypto_check_port }} ends with: {{ __sshd_crypto_check_error }}.
+          Lists that differ from the role's lists:
+          {{ __sshd_crypto_offer_differences }}.
+          On a reload, sshd keeps its command line.
+          If {{ __sshd_crypto_unit_env_file }} changed since sshd started, restart
+          {{ __sshd_crypto_service_unit }} and run the role again.
+        quiet: true
+      when: __sshd_crypto_apply is changed and not ansible_check_mode
+      vars:
+        __sshd_crypto_check_output: "{{ __sshd_crypto_weak_after }}"
+
+    - name: Connect to the running sshd as sshd_crypto_check_user
+      ansible.builtin.command: "{{ __sshd_crypto_check_ssh }} -v true"
+      register: __sshd_crypto_login_after
+      changed_when: false
+      failed_when: false
+      until: "'SSH2_MSG_NEWKEYS received' in __sshd_crypto_login_after.stderr"
+      retries: 10
+      delay: 1
+      ignore_errors: true
+      when: __sshd_crypto_apply is changed and not ansible_check_mode
+
+    - name: Check that a new connection completes the key exchange
+      ansible.builtin.assert:
+        that:
+          - "'SSH2_MSG_NEWKEYS received' in __sshd_crypto_login_after.stderr"
+        fail_msg: >-
+          A connection to {{ __sshd_crypto_check_host }} port {{ __sshd_crypto_check_port }}
+          does not complete the key exchange. ssh says: {{ __sshd_crypto_check_error }}.
+        quiet: true
+      when: __sshd_crypto_apply is changed and not ansible_check_mode
+      vars:
+        __sshd_crypto_check_output: "{{ __sshd_crypto_login_after }}"
+
+  rescue:
+    # Without mode, owner and group, copy would keep those that the write set.
+    - name: Restore the saved hardening file
+      ansible.builtin.copy:
+        dest: "{{ __sshd_crypto_dropin_path }}"
+        content: "{{ __sshd_crypto_saved.content | b64decode }}"
+        mode: "{{ __sshd_crypto_dropin_before.stat.mode }}"
+        owner: "{{ __sshd_crypto_dropin_before.stat.uid }}"
+        group: "{{ __sshd_crypto_dropin_before.stat.gid }}"
+      when: __sshd_crypto_dropin_before.stat.exists
+
+    - name: Remove the hardening file if it did not exist before
+      ansible.builtin.file:
+        path: "{{ __sshd_crypto_dropin_path }}"
+        state: absent
+      when: not __sshd_crypto_dropin_before.stat.exists
+
+    - name: Validate the restored sshd configuration
+      ansible.builtin.command:
+        cmd: "{{ __sshd_crypto_command }} -t"
+        expand_argument_vars: false
+      register: __sshd_crypto_restored_valid
+      changed_when: false
+      failed_when: false
+
+    # Only if sshd already got the new configuration, or if applying it failed.
+    # The task skips if "sshd -t" rejects the restored files. Then a running
+    # sshd keeps the configuration that it runs, and a stopped sshd stays
+    # stopped.
+    - name: Apply the restored configuration to sshd
+      ansible.builtin.service:
+        name: "{{ __sshd_crypto_service_unit }}"
+        state: reloaded
+      when:
+        - __sshd_crypto_apply is changed or __sshd_crypto_apply is failed
+        - __sshd_crypto_restored_valid.rc == 0
+
+    # For a task with a loop, msg is only "One or more items failed", so the
+    # message adds the msg of each failed item.
+    - name: Stop with the original error
+      ansible.builtin.fail:
+        msg: >-
+          "{{ ansible_failed_task.name }}" failed:
+          {{ ([ansible_failed_result.msg | default('')] + __sshd_crypto_item_errors + [ansible_failed_result.stderr | default('')]) | select | join(' ') }}
+          The sshd configuration files are as before the run.{% if (__sshd_crypto_restored_valid.rc | default(0)) != 0 %}
+          "sshd -t" rejects the restored files, so the role did not apply them to sshd.{% endif %}
+      vars:
+        __sshd_crypto_item_errors: "{{ ansible_failed_result.results | default([]) | select('failed') | map(attribute='msg', default='') | list }}"

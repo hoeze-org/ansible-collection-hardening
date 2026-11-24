@@ -1,0 +1,13 @@
+---
+__sshd_crypto_service_unit: ssh
+
+# ssh.service:
+#   EnvironmentFile=-/etc/default/ssh
+#   ExecStart=/usr/sbin/sshd -D $SSHD_OPTS
+__sshd_crypto_unit_env_file: /etc/default/ssh
+__sshd_crypto_unit_options: $SSHD_OPTS
+
+# "sshd -t" fails with "Missing privilege separation directory: /run/sshd" if
+# this directory is missing. ssh.service creates it at start, so it can be
+# missing while ssh.service is inactive, for example with socket activation.
+__sshd_crypto_privsep_dir: /run/sshd

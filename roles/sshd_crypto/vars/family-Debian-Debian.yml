@@ -1,0 +1,2 @@
+---
+__sshd_crypto_supported_versions: ["12", "13"]

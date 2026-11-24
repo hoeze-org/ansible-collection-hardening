@@ -1,0 +1,119 @@
+---
+# Checks the host and the variables. Changes nothing.
+# Input: ansible_facts, sshd_crypto_allowed, sshd_crypto_check_weak_kex,
+#   sshd_crypto_required_rsa_size, and from vars/:
+#   __sshd_crypto_supported_versions, __sshd_crypto_systemd_run,
+#   __sshd_crypto_host_keys, __sshd_crypto_small_host_keys,
+#   __sshd_crypto_match_keywords.
+# Output: __sshd_crypto_match_lines and __sshd_crypto_match_warning, for the
+#   tests.
+
+- name: Check that the OS version is supported
+  ansible.builtin.assert:
+    that:
+      - __sshd_crypto_supported_versions is defined
+      - ansible_facts['distribution_major_version'] in __sshd_crypto_supported_versions
+    fail_msg: >-
+      This host runs {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }}.
+      The role {{ ansible_role_name }} supports these major versions of it:
+      {{ __sshd_crypto_supported_versions | default(['none']) | join(', ') }}.
+      The README of the role lists the supported systems.
+    quiet: true
+
+- name: Check that the policy does not allow the weak key exchange of the checks
+  ansible.builtin.assert:
+    that:
+      - sshd_crypto_check_weak_kex not in sshd_crypto_allowed['KexAlgorithms']
+    fail_msg: >-
+      sshd_crypto_check_weak_kex is {{ sshd_crypto_check_weak_kex }}, but KexAlgorithms in
+      sshd_crypto_allowed allows it. The two reads of the offer of the running sshd need a key
+      exchange that the policy does not allow, so that they end before the login. The role
+      changes nothing.
+    quiet: true
+
+- name: Check that sshd_crypto_required_rsa_size is at least 1024
+  ansible.builtin.assert:
+    that:
+      - sshd_crypto_required_rsa_size >= 1024
+    fail_msg: >-
+      sshd_crypto_required_rsa_size is {{ sshd_crypto_required_rsa_size }}. sshd refuses RSA keys
+      below 1024 bits anyway, and RequiredRSASize can only raise this limit. Set 1024 or more.
+      The role changes nothing.
+    quiet: true
+
+# See __sshd_crypto_command in vars/main.yml. Also in check mode, because the
+# checks in check mode need systemd-run too.
+- name: Check that systemd-run can run a command
+  ansible.builtin.command: "{{ __sshd_crypto_systemd_run }} /usr/bin/true"
+  register: __sshd_crypto_systemd_run_check
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Stop if systemd-run fails
+  ansible.builtin.assert:
+    that:
+      - __sshd_crypto_systemd_run_check.rc == 0
+    fail_msg: >-
+      The role runs "sshd -t" and "sshd -T" with "systemd-run --wait --pipe", so that
+      systemd reads the environment files of the sshd unit. systemd-run fails on this
+      host, so the role changes nothing. systemd-run needs a running D-Bus system bus.
+      Install the package dbus if it is missing, and start dbus.service.
+      systemd-run says: {{ __sshd_crypto_systemd_run_check.stderr | default(__sshd_crypto_systemd_run_check.msg, true) }}
+    quiet: true
+
+# sshd skips a host key below its own RequiredRSASize. Clients refuse an RSA
+# host key below their RequiredRSASize. So this check runs on every system,
+# also where sshd does not know the keyword. The check skips a key without a
+# .pub file.
+- name: Read the size of the host keys
+  ansible.builtin.command:
+    argv: [ssh-keygen, -l, -f, "{{ item }}.pub"]
+  loop: "{{ __sshd_crypto_host_keys }}"
+  register: __sshd_crypto_host_key_sizes
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Check that the RSA host keys are not smaller than sshd_crypto_required_rsa_size
+  ansible.builtin.assert:
+    that:
+      - __sshd_crypto_small_host_keys | length == 0
+    fail_msg: >-
+      These RSA host keys have fewer bits than sshd_crypto_required_rsa_size ({{ sshd_crypto_required_rsa_size }}):
+      {{ __sshd_crypto_small_host_keys | join(', ') }}. Clients refuse such a host key if it is below their
+      own RequiredRSASize. The role changes nothing. Replace each of these keys, then
+      restart sshd. For example, move the key and its .pub file away, and run
+      ssh-keygen -t rsa -b {{ [sshd_crypto_required_rsa_size, 3072] | max }} -N '' -f <key>.
+      The fingerprint of the host key changes. So clients ask about the host key again, or fail in batch mode.
+      Update their known_hosts files, and sign a new host certificate if the key has one.
+    quiet: true
+
+# A line counts as in a Match block if a Match line comes before it in the same
+# file. The command prints "<file> line <number>: <keyword>" for each such
+# line. It does not follow Include lines.
+- name: Look for keywords that the role sets or checks in Match blocks
+  ansible.builtin.shell: |
+    for file in /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf; do
+      [ -f "$file" ] && awk -v keywords={{ __sshd_crypto_match_keywords | map('lower') | join(' ') | quote }} '
+        BEGIN { split(keywords, list, " "); for (i in list) wanted[list[i]] = 1 }
+        { sub(/^[ \t]+/, ""); split($0, words, /[ \t=]+/); keyword = tolower(words[1]) }
+        keyword == "match" { in_match = 1; next }
+        in_match && (keyword in wanted) { print FILENAME " line " FNR ": " words[1] }
+      ' "$file"
+    done
+    true
+  register: __sshd_crypto_match_lines
+  changed_when: false
+  check_mode: false
+
+- name: Warn about keywords that the role sets or checks in Match blocks
+  ansible.builtin.debug:
+    msg: >-
+      In a Match block, these lines set a keyword that the role sets or checks:
+      {{ __sshd_crypto_match_lines.stdout_lines | join(', ') }}. For the connections that match,
+      they override the value outside the block. "sshd -T" without -C does not show them, so the
+      checks of the role do not see them. To see the values for one connection, run
+      "sshd -T -C user=<user>,host=<host>,addr=<address>" with the options of the systemd unit.
+  register: __sshd_crypto_match_warning
+  when: __sshd_crypto_match_lines.stdout_lines | length > 0

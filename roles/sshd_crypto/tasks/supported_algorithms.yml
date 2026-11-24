@@ -1,0 +1,62 @@
+---
+# Asks the ssh client which of the allowed algorithms OpenSSH supports.
+# Input: sshd_crypto_allowed, sshd_crypto_required,
+#   sshd_crypto_required_rsa_size.
+# Output: __sshd_crypto_options, a list of {keyword, algorithms} for the
+#   drop-in and the checks in configure.yml.
+
+# /usr/bin/ssh and /usr/sbin/sshd come from the same OpenSSH build, so the
+# ssh client lists the algorithms that sshd supports. If sshd does not know a
+# name of the list, validate of the template fails, and the role changes
+# nothing. Debian 12 (OpenSSH 9.2p1) rejects "ssh -Q CASignatureAlgorithms",
+# so the role uses the short query names. key-sig lists the names of
+# HostKeyAlgorithms, PubkeyAcceptedAlgorithms and CASignatureAlgorithms.
+- name: Ask the ssh client which algorithms OpenSSH supports
+  ansible.builtin.command:
+    argv: [/usr/bin/ssh, -Q, "{{ item }}"]
+  loop: [kex, cipher, mac, key-sig]
+  register: __sshd_crypto_supported
+  changed_when: false
+  check_mode: false
+
+# "ssh -Q" has no query for RequiredRSASize. OpenSSH 9.1 added the keyword to
+# ssh and sshd together, and so did the backport of RHEL 9. "ssh -G" fails on
+# a keyword that it does not know.
+- name: Ask the ssh client whether OpenSSH knows RequiredRSASize
+  ansible.builtin.command:
+    argv: [/usr/bin/ssh, -G, -F, /dev/null, -o, "RequiredRSASize={{ sshd_crypto_required_rsa_size }}", localhost]
+  register: __sshd_crypto_rsa_size_check
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+# select keeps the order of sshd_crypto_allowed, and intersect does not.
+# RequiredRSASize joins the options with the size as its only value. So the
+# drop-in and the check with "sshd -T" handle it like the algorithms.
+- name: Keep the allowed algorithms that OpenSSH supports
+  ansible.builtin.set_fact:
+    __sshd_crypto_options: >-
+      {%- set supported = __sshd_crypto_supported.results
+                          | map(attribute='stdout_lines') | flatten -%}
+      {%- set ns = namespace(options=[]) -%}
+      {%- for keyword, algorithms in sshd_crypto_allowed.items() -%}
+      {%-   set ns.options = ns.options + [{'keyword': keyword,
+              'algorithms': algorithms | select('in', supported) | list}] -%}
+      {%- endfor -%}
+      {%- if __sshd_crypto_rsa_size_check.rc == 0 -%}
+      {%-   set ns.options = ns.options + [{'keyword': 'RequiredRSASize',
+              'algorithms': [sshd_crypto_required_rsa_size | string]}] -%}
+      {%- endif -%}
+      {{ ns.options }}
+
+- name: Check that sshd supports enough of the allowed algorithms
+  ansible.builtin.assert:
+    that:
+      - __sshd_crypto_options | map(attribute='algorithms') is all
+      - sshd_crypto_required is subset(__sshd_crypto_options | map(attribute='algorithms') | flatten)
+    fail_msg: >-
+      The ssh client on this host lists too few of the allowed algorithms, so the
+      role changes nothing. Each keyword needs at least one, and these are required:
+      {{ sshd_crypto_required | join(', ') }}. Supported:
+      {{ __sshd_crypto_options | items2dict(key_name='keyword', value_name='algorithms') }}
+    quiet: true

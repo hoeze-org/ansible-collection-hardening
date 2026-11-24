@@ -1,0 +1,25 @@
+---
+# Loads the variables of the system, then runs the three task files in order.
+# Input: ansible_facts.
+# Output: from vars/family-*.yml: __sshd_crypto_supported_versions,
+#   __sshd_crypto_service_unit, __sshd_crypto_unit_env_file,
+#   __sshd_crypto_unit_options and __sshd_crypto_privsep_dir, for the task
+#   files and vars/main.yml.
+
+- name: Load operating system specific variables
+  ansible.builtin.include_vars: "{{ item }}"
+  loop:
+    - "{{ role_path }}/vars/family-{{ ansible_facts['os_family'] }}.yml"
+    - "{{ role_path }}/vars/family-{{ ansible_facts['os_family'] }}-{{ ansible_facts['distribution'] }}.yml"
+  when: item is file
+
+# import_tasks, not include_tasks: Ansible then treats the tasks as if they
+# were in this file, for example for tags, --list-tasks and --start-at-task.
+- name: Check the host and the variables
+  ansible.builtin.import_tasks: checks.yml
+
+- name: Ask the ssh client which of the allowed algorithms OpenSSH supports
+  ansible.builtin.import_tasks: supported_algorithms.yml
+
+- name: Write the drop-in and apply it to sshd
+  ansible.builtin.import_tasks: configure.yml

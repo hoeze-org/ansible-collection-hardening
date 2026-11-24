@@ -1,0 +1,6 @@
+---
+galaxy_info:
+  author: Florian R. Hölzlwimmer
+  description: Restrict the sshd algorithms to ones without NIST curves, SHA-1 and CBC
+  license: GPL-3.0-or-later
+  standalone: false

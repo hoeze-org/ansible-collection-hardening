@@ -1,0 +1,10 @@
+# {{ ansible_managed }}
+# Role {{ ansible_role_name }}. sshd uses the first value it reads for each keyword.
+# This file sorts before the other files in sshd_config.d, so its values win.
+# HostKey is the exception: sshd loads the HostKey lines of all files.
+{% for host_key in __sshd_crypto_host_keys %}
+HostKey {{ host_key }}
+{% endfor %}
+{% for option in __sshd_crypto_options %}
+{{ option.keyword }} {{ option.algorithms | join(',') }}
+{% endfor %}

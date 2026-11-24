@@ -1,0 +1,74 @@
+---
+# meta/argument_specs.yml describes each variable.
+sshd_crypto_allowed:
+  # X25519-based only, with hybrid post-quantum algorithms. ML-KEM is a NIST
+  # standard, but the hybrid stays as strong as X25519 even if ML-KEM is broken.
+  KexAlgorithms:
+    - mlkem768x25519-sha256
+    - sntrup761x25519-sha512
+    - sntrup761x25519-sha512@openssh.com
+    - curve25519-sha256
+    - curve25519-sha256@libssh.org
+  # AEAD ciphers and AES in CTR mode
+  Ciphers:
+    - chacha20-poly1305@openssh.com
+    - aes256-gcm@openssh.com
+    - aes128-gcm@openssh.com
+    - aes256-ctr
+    - aes192-ctr
+    - aes128-ctr
+  # Encrypt-then-MAC (EtM) only
+  MACs:
+    - hmac-sha2-512-etm@openssh.com
+    - hmac-sha2-256-etm@openssh.com
+    - umac-128-etm@openssh.com
+  # ed25519 and RSA with SHA-2. No ECDSA, no ssh-rsa (SHA-1). The -cert
+  # names are host certificates (HostCertificate) for the same key types.
+  # ssh-mldsa44-ed25519 (OpenSSH 10.6 and later) is a hybrid of ML-DSA-44 and
+  # ed25519. It stays as strong as ed25519 even if ML-DSA is broken.
+  HostKeyAlgorithms:
+    - ssh-mldsa44-ed25519-cert
+    - ssh-ed25519-cert-v01@openssh.com
+    - rsa-sha2-512-cert-v01@openssh.com
+    - rsa-sha2-256-cert-v01@openssh.com
+    - ssh-mldsa44-ed25519
+    - ssh-ed25519
+    - rsa-sha2-512
+    - rsa-sha2-256
+  # User keys: the same types, and ed25519 on a FIDO token (sk-, e.g. YubiKey).
+  # No ECDSA or sk-ecdsa. The -cert names are user certificates (TrustedUserCAKeys).
+  PubkeyAcceptedAlgorithms:
+    - ssh-mldsa44-ed25519-cert
+    - ssh-ed25519-cert-v01@openssh.com
+    - sk-ssh-ed25519-cert-v01@openssh.com
+    - rsa-sha2-512-cert-v01@openssh.com
+    - rsa-sha2-256-cert-v01@openssh.com
+    - ssh-mldsa44-ed25519
+    - sk-ssh-ed25519@openssh.com
+    - ssh-ed25519
+    - rsa-sha2-512
+    - rsa-sha2-256
+  # Signatures of the CA on user certificates. Clients check host
+  # certificates with their own CASignatureAlgorithms.
+  CASignatureAlgorithms:
+    - ssh-mldsa44-ed25519
+    - ssh-ed25519
+    - sk-ssh-ed25519@openssh.com
+    - rsa-sha2-512
+    - rsa-sha2-256
+
+sshd_crypto_required:
+  - curve25519-sha256
+
+# Without HostKey lines, sshd would also load the ECDSA key and send it to
+# clients (UpdateHostKeys).
+sshd_crypto_host_keys:
+  - /etc/ssh/ssh_host_ed25519_key
+  - /etc/ssh/ssh_host_rsa_key
+
+# The role does not replace an RSA host key below this size.
+sshd_crypto_required_rsa_size: 2048
+
+sshd_crypto_check_user: sshd-hardening-check
+
+sshd_crypto_check_weak_kex: ecdh-sha2-nistp256

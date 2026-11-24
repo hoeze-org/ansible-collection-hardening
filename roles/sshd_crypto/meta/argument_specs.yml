@@ -1,0 +1,158 @@
+---
+argument_specs:
+  main:
+    short_description: Restrict the sshd algorithms to ones without NIST curves, SHA-1 and CBC
+    description:
+      - On each host, the role asks the ssh client which of the allowed algorithms OpenSSH supports, and configures only those.
+      - It loads only the ed25519 and RSA host keys, and sets the smallest RSA key size for user keys.
+      - It checks the result with C(sshd -t), C(sshd -T) and connections from the host to itself.
+        If a step fails, it restores the previous configuration.
+      - It runs C(sshd -t) and C(sshd -T) with C(systemd-run), which needs D-Bus on the host.
+      - The role supports RHEL 9 and 10 and their rebuilds, Debian 12 and 13, and Ubuntu 22.04, 24.04 and 26.04.
+    author:
+      - Florian R. Hölzlwimmer (@hoeze)
+    options:
+      sshd_crypto_allowed:
+        description:
+          - The algorithms that sshd may use, per sshd keyword.
+          - The role writes the ones that sshd on the host supports, in this order.
+            The order has no effect on the connection, because the client's order decides.
+          - C(KexAlgorithms) is required, because the two reads of the offer of the running sshd need a key
+            exchange outside of it (O(sshd_crypto_check_weak_kex)). Any other keyword that is missing keeps the
+            value of the distribution.
+          - The role fails if sshd supports none of the algorithms of a keyword.
+        type: dict
+        default:
+          KexAlgorithms:
+            - mlkem768x25519-sha256
+            - sntrup761x25519-sha512
+            - sntrup761x25519-sha512@openssh.com
+            - curve25519-sha256
+            - curve25519-sha256@libssh.org
+          Ciphers:
+            - chacha20-poly1305@openssh.com
+            - aes256-gcm@openssh.com
+            - aes128-gcm@openssh.com
+            - aes256-ctr
+            - aes192-ctr
+            - aes128-ctr
+          MACs:
+            - hmac-sha2-512-etm@openssh.com
+            - hmac-sha2-256-etm@openssh.com
+            - umac-128-etm@openssh.com
+          HostKeyAlgorithms:
+            - ssh-mldsa44-ed25519-cert
+            - ssh-ed25519-cert-v01@openssh.com
+            - rsa-sha2-512-cert-v01@openssh.com
+            - rsa-sha2-256-cert-v01@openssh.com
+            - ssh-mldsa44-ed25519
+            - ssh-ed25519
+            - rsa-sha2-512
+            - rsa-sha2-256
+          PubkeyAcceptedAlgorithms:
+            - ssh-mldsa44-ed25519-cert
+            - ssh-ed25519-cert-v01@openssh.com
+            - sk-ssh-ed25519-cert-v01@openssh.com
+            - rsa-sha2-512-cert-v01@openssh.com
+            - rsa-sha2-256-cert-v01@openssh.com
+            - ssh-mldsa44-ed25519
+            - sk-ssh-ed25519@openssh.com
+            - ssh-ed25519
+            - rsa-sha2-512
+            - rsa-sha2-256
+          CASignatureAlgorithms:
+            - ssh-mldsa44-ed25519
+            - ssh-ed25519
+            - sk-ssh-ed25519@openssh.com
+            - rsa-sha2-512
+            - rsa-sha2-256
+        options:
+          KexAlgorithms:
+            description: Key exchange algorithms.
+            type: list
+            elements: str
+            required: true
+          Ciphers:
+            description: Ciphers.
+            type: list
+            elements: str
+          MACs:
+            description:
+              - Message authentication codes.
+              - OpenSSH does not use them with AEAD ciphers such as C(chacha20-poly1305@openssh.com).
+            type: list
+            elements: str
+          HostKeyAlgorithms:
+            description:
+              - Signature algorithms for the host key.
+              - The certificate names (C(-cert-v01@openssh.com), C(ssh-mldsa44-ed25519-cert)) are host certificates
+                (C(HostCertificate)).
+            type: list
+            elements: str
+          PubkeyAcceptedAlgorithms:
+            description:
+              - Signature algorithms for user keys.
+              - The certificate names (C(-cert-v01@openssh.com), C(ssh-mldsa44-ed25519-cert)) are user certificates
+                (C(TrustedUserCAKeys)).
+            type: list
+            elements: str
+          CASignatureAlgorithms:
+            description:
+              - Signature algorithms of the CA on user certificates.
+              - The role fails before it reloads sshd if the C(TrustedUserCAKeys) file has a CA key whose signature
+                these algorithms do not cover.
+            type: list
+            elements: str
+      sshd_crypto_required:
+        description:
+          - Algorithms that sshd must support. The role fails before it changes anything if one of them is missing.
+        type: list
+        elements: str
+        default:
+          - curve25519-sha256
+      sshd_crypto_host_keys:
+        description:
+          - The only host keys that sshd loads.
+          - The role fails if sshd also loads another host key, or one of these keys twice, for example through a
+            C(HostKey) line in C(/etc/ssh/sshd_config). It then restores its drop-in and does not reload sshd.
+        type: list
+        elements: path
+        default:
+          - /etc/ssh/ssh_host_ed25519_key
+          - /etc/ssh/ssh_host_rsa_key
+      sshd_crypto_required_rsa_size:
+        description:
+          - The smallest RSA key, in bits, that sshd accepts for user keys (C(RequiredRSASize)).
+          - The role writes C(RequiredRSASize) only where sshd knows it. OpenSSH added it in 9.1, and RHEL 9.1 to
+            9.6 have it in OpenSSH 8.7p1 through a backport. Ubuntu 22.04 does not know it.
+          - Users with a smaller RSA key can no longer log in. sshd also refuses a user certificate whose CA has a
+            smaller RSA key.
+          - The role fails before it changes anything if an RSA host key in O(sshd_crypto_host_keys) is smaller.
+            This check runs on every system, because clients refuse an RSA host key below their own
+            C(RequiredRSASize).
+          - It must be 1024 or more, because sshd refuses RSA keys below 1024 bits anyway. The role fails before
+            it changes anything otherwise.
+        type: int
+        default: 2048
+      sshd_crypto_check_user:
+        description:
+          - The user for the connection checks from the host to its own sshd.
+          - After the role applied the configuration, one check logs in as this user without any authentication
+            method and expects that the key exchange completes. The user does not need to exist.
+          - From OpenSSH 10.3, sshd adds a larger penalty (C(PerSourcePenalties)) for a user that does not exist.
+            Only a run that applies the configuration makes this login.
+        type: str
+        default: sshd-hardening-check
+      sshd_crypto_check_weak_kex:
+        description:
+          - A key exchange algorithm for the connection checks. They connect with it and read the lists that the
+            running sshd offers. The policy does not allow it, so the connection ends in the key exchange, before
+            the login.
+          - If the offered lists differ from the role's lists, sshd still runs an old configuration. The role then
+            applies the configuration even if no file changed.
+          - Each such connection adds 1 second to C(PerSourcePenalties). The ssh client on the host must support
+            this algorithm.
+          - It must not be in C(KexAlgorithms) of O(sshd_crypto_allowed). The role fails before it changes anything
+            otherwise.
+        type: str
+        default: ecdh-sha2-nistp256
