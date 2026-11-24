@@ -1,0 +1,19 @@
+---
+# sshd_crypto_required_rsa_size is 1023. sshd refuses RSA keys below 1024 bits
+# anyway, so the role must reject the value and stop before it changes
+# anything.
+- name: Run the role with sshd_crypto_required_rsa_size below 1024
+  hosts: deb13
+  tasks:
+    - name: Record the state before the run
+      ansible.builtin.include_tasks: ../resources/tasks/snapshot.yml
+
+    - name: Check that the role rejects an RSA size below 1024 bits
+      ansible.builtin.include_tasks: ../resources/tasks/role_must_fail.yml
+      vars:
+        sshd_test_failed_task: Check that sshd_crypto_required_rsa_size is at least 1024
+        sshd_test_failure: 'sshd_crypto_required_rsa_size is 1023\. sshd refuses RSA keys below 1024 bits.*The role changes nothing\.'
+        sshd_crypto_required_rsa_size: 1023
+
+    - name: Check that the files and the command line of sshd are unchanged
+      ansible.builtin.include_tasks: ../resources/tasks/unchanged.yml

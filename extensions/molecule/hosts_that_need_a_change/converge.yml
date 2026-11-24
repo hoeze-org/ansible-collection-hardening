@@ -1,0 +1,92 @@
+---
+# Molecule runs this playbook twice: with --check in the check step, then in
+# the converge step.
+
+# In check mode, the role must report the change that each host needs, and
+# the files, the command line of sshd and the offer of sshd must stay as
+# prepare.yml left them. In the converge step, the role must make the change.
+- name: Run the role on the hosts that need a change
+  hosts: deb12:u2404
+  tasks:
+    - name: Record the state before the run in check mode
+      ansible.builtin.include_tasks: ../resources/tasks/snapshot.yml
+      when: ansible_check_mode
+
+    - name: Run the role
+      ansible.builtin.include_role:
+        name: hoeze.hardening.sshd_crypto
+
+    - name: Check that the role finds the change that the host needs
+      ansible.builtin.assert:
+        that:
+          - __sshd_crypto_apply is changed
+          - inventory_hostname != 'deb12' or __sshd_crypto_write is changed
+          - inventory_hostname != 'u2404' or (__sshd_crypto_write is not changed and __sshd_crypto_offer_report is not skipped)
+        fail_msg: >-
+          {{ inventory_hostname }}: write changed: {{ __sshd_crypto_write is changed }},
+          offer report: {{ __sshd_crypto_offer_report | default({}) is not skipped }},
+          apply: {{ __sshd_crypto_apply | default('no result') }}
+        quiet: true
+
+    - name: Check that check mode changes nothing
+      when: ansible_check_mode
+      block:
+        - name: Check that the files and the command line of sshd are unchanged
+          ansible.builtin.include_tasks: ../resources/tasks/unchanged.yml
+
+        - name: Check that sshd still runs the configuration of the fixture
+          ansible.builtin.include_tasks: ../resources/tasks/ssh_client.yml
+          vars:
+            sshd_test_ssh_checks: "{{ sshd_test_weak_kex_accepted }}"
+
+    # sshd logs the user of the connection checks and the address they come from.
+    - name: Read the log of sshd on deb12 since the start of this run
+      ansible.builtin.command:
+        argv: [journalctl, -q, --no-pager, -u, "{{ sshd_test_unit }}", "--since=@{{ ansible_facts['date_time']['epoch'] }}"]
+      register: sshd_test_journal
+      changed_when: false
+      when:
+        - not ansible_check_mode
+        - inventory_hostname == 'deb12'
+
+    - name: Check that the connection checks of the role on deb12 use ::1
+      ansible.builtin.assert:
+        that:
+          - sshd_test_journal['stdout'] is search('Invalid user sshd-hardening-check from ::1 port')
+        fail_msg: The connection checks of the role did not reach sshd at ::1.
+        quiet: true
+      when:
+        - not ansible_check_mode
+        - inventory_hostname == 'deb12'
+
+    - name: Check that sshd runs the hardened configuration after the run
+      ansible.builtin.include_tasks: ../resources/tasks/ssh_client.yml
+      vars:
+        sshd_test_ssh_checks: "{{ sshd_test_weak_kex_rejected }}"
+      when: not ansible_check_mode
+
+# prepare.yml stopped D-Bus on u2604. In both modes, the role must stop at its
+# check of systemd-run, change nothing and leave sshd running with its command
+# line.
+- name: Run the role on u2604 without D-Bus
+  hosts: u2604
+  tasks:
+    - name: Record the state before the run
+      ansible.builtin.include_tasks: ../resources/tasks/snapshot.yml
+
+    - name: Run the role, which must stop because systemd-run fails
+      ansible.builtin.include_tasks: ../resources/tasks/role_must_fail.yml
+      vars:
+        sshd_test_failed_task: Stop if systemd-run fails
+        sshd_test_failure: systemd-run needs a running D-Bus system bus
+
+    # The running sshd has /run/sshd, so no_change.yml passes in either order.
+    - name: Check that the role stopped before it ensured /run/sshd
+      ansible.builtin.assert:
+        that:
+          - __sshd_crypto_privsep_dir_result is not defined
+        fail_msg: The role ensured /run/sshd before its check of systemd-run.
+        quiet: true
+
+    - name: Check that the run changed nothing
+      ansible.builtin.include_tasks: ../resources/tasks/no_change.yml

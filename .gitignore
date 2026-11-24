@@ -1,4 +1,5 @@
 /tests/output/
 
-# ansible-lint cache
+# The cache of ansible-lint, and the collections that ansible-galaxy and
+# Molecule install there because of ansible.cfg
 .ansible/

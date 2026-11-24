@@ -1,0 +1,53 @@
+---
+# The state of the files that the scenarios change, as the fact sshd_test_state:
+# a dict from each path to its checksum, mode, owner and group, or to
+# "missing".
+# The files are /etc/ssh/sshd_config, the files in /etc/ssh/sshd_config.d,
+# the user CA of the tests, the host keys and certificates, the environment
+# files of the sshd unit and the ssh client /usr/bin/ssh. Mode, owner and
+# group show changes that keep the content. The dict also has the drop-in
+# directories of the sshd unit.
+- name: Read the files that have a fixed path
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - /etc/ssh/sshd_config
+    - /etc/ssh/sshd-test-user-ca.pub
+    - /etc/sysconfig/sshd
+    - /etc/default/ssh
+    - /usr/bin/ssh
+  register: sshd_test_state_paths
+
+- name: Find the host keys and the files in /etc/ssh/sshd_config.d
+  ansible.builtin.find:
+    paths: /etc/ssh
+    recurse: true
+    depth: 2
+    hidden: true
+    get_checksum: true
+  register: sshd_test_state_found
+
+- name: Find the drop-in directories of the sshd unit
+  ansible.builtin.find:
+    paths: /etc/systemd/system
+    patterns: ssh*.service.d
+    file_type: directory
+  register: sshd_test_state_unit_dirs
+
+- name: Record the state
+  ansible.builtin.set_fact:
+    sshd_test_state: >-
+      {%- set ns = namespace(state={}) -%}
+      {%- for result in sshd_test_state_paths['results'] -%}
+      {%-   set ns.state = ns.state | combine({result['item']: (result['stat']['checksum'] ~ ' mode ' ~ result['stat']['mode']
+                                                             ~ ' owner ' ~ result['stat']['pw_name'] ~ ' group ' ~ result['stat']['gr_name'])
+                                                            if result['stat']['exists'] else 'missing'}) -%}
+      {%- endfor -%}
+      {%- for file in sshd_test_state_found['files'] if file['path'] is match('/etc/ssh/(ssh_host_[^/]*|sshd_config\.d/[^/]*)$') -%}
+      {%-   set ns.state = ns.state | combine({file['path']: file['checksum'] ~ ' mode ' ~ file['mode'] ~ ' owner ' ~ file['pw_name']
+                                                           ~ ' group ' ~ file['gr_name']}) -%}
+      {%- endfor -%}
+      {%- for directory in sshd_test_state_unit_dirs['files'] -%}
+      {%-   set ns.state = ns.state | combine({directory['path']: 'directory'}) -%}
+      {%- endfor -%}
+      {{ ns.state }}

@@ -1,0 +1,9 @@
+---
+# Each scenario runs this playbook last, to check that it left each host in
+# the state of its baseline.
+- name: Check that each host is in the state of its baseline
+  hosts: sshd_test
+  gather_facts: false
+  tasks:
+    - name: Compare the host with its baseline
+      ansible.builtin.include_tasks: ../tasks/baseline.yml

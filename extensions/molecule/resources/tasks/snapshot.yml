@@ -1,0 +1,13 @@
+---
+# Records the state of the host before a run of the role, for unchanged.yml
+# and no_change.yml.
+- name: Read the state before the run
+  ansible.builtin.include_tasks: state.yml
+
+- name: Read the command line of sshd before the run
+  ansible.builtin.include_tasks: sshd_cmdline.yml
+
+- name: Record the state and the command line before the run
+  ansible.builtin.set_fact:
+    sshd_test_state_before: "{{ sshd_test_state }}"
+    sshd_test_cmdline_before: "{{ sshd_test_cmdline }}"

@@ -1,0 +1,29 @@
+---
+# Also works after a failed create: each task accepts a missing container,
+# image or directory.
+- name: Remove the containers, the images and the test keys
+  hosts: sshd_test
+  gather_facts: false
+  tasks:
+    - name: Remove the container of the host
+      containers.podman.podman_container:
+        name: sshd-test-{{ inventory_hostname }}
+        state: absent
+        delete_time: 0
+      delegate_to: localhost
+      become: "{{ sshd_test_podman_rootful }}"
+
+    - name: Remove the image of the host
+      containers.podman.podman_image:
+        name: localhost/sshd-test
+        tag: "{{ inventory_hostname }}"
+        state: absent
+      delegate_to: localhost
+      become: "{{ sshd_test_podman_rootful }}"
+
+    - name: Remove the work directory with the test keys and the baselines
+      ansible.builtin.file:
+        path: "{{ sshd_test_work_dir }}"
+        state: absent
+      delegate_to: localhost
+      run_once: true

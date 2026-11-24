@@ -20,3 +20,7 @@ issues: https://github.com/hoeze-org/ansible-collection-hardening/issues
 build_ignore:
   - .ansible
   - .gitignore
+  - ansible.cfg
+  # The Molecule scenarios are test infrastructure. They need podman and a
+  # checkout of this repository.
+  - extensions

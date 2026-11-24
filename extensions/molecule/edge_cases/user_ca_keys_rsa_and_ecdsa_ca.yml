@@ -1,0 +1,57 @@
+---
+# The CA check of the role accepts an RSA CA key (ssh-rsa), because the key
+# signs with rsa-sha2-512. An admin adds an ECDSA CA after the run. sshd itself
+# must reject the certificate of the ECDSA CA, because CASignatureAlgorithms
+# of the role has no ECDSA.
+
+# u2204 and u2604 have the oldest and the newest OpenSSH of the test systems.
+- name: Run the role with an RSA CA, then add an ECDSA CA
+  hosts: u2204:u2604
+  tasks:
+    - name: Add the RSA CA to the user CA file
+      ansible.builtin.lineinfile:
+        path: /etc/ssh/sshd-test-user-ca.pub
+        line: "{{ lookup('ansible.builtin.file', sshd_test_work_dir ~ '/rsa_ca.pub') }}"
+
+    - name: Record the state before the run
+      ansible.builtin.include_tasks: ../resources/tasks/snapshot.yml
+
+    - name: Run the role with the RSA CA in the user CA file
+      ansible.builtin.include_role:
+        name: hoeze.hardening.sshd_crypto
+
+    - name: Check that the role read the user CA file with the RSA CA
+      ansible.builtin.assert:
+        that:
+          - __sshd_crypto_user_ca_keys['content'] is defined
+          - (__sshd_crypto_user_ca_keys['content'] | b64decode) is search('(?m)^ssh-rsa ')
+        fail_msg: The role did not read an RSA CA from the user CA file.
+        quiet: true
+
+    - name: Check that the run changed nothing
+      ansible.builtin.include_tasks: ../resources/tasks/no_change.yml
+
+    - name: Log in with the certificate of the RSA CA
+      ansible.builtin.include_tasks: ../resources/tasks/ssh_client.yml
+      vars:
+        sshd_test_ssh_checks:
+          - {label: certificate of the RSA CA, key: id_rsa_ca, expect: accepted}
+
+    # sshd reads the file at each login, so it needs no restart.
+    - name: Add the ECDSA CA to the user CA file
+      ansible.builtin.lineinfile:
+        path: /etc/ssh/sshd-test-user-ca.pub
+        line: "{{ lookup('ansible.builtin.file', sshd_test_work_dir ~ '/ecdsa_ca.pub') }}"
+
+    - name: Log in with the certificate of the ECDSA CA
+      ansible.builtin.include_tasks: ../resources/tasks/ssh_client.yml
+      vars:
+        sshd_test_ssh_checks:
+          - {label: certificate of the ECDSA CA, key: id_ecdsa_ca, expect: denied}
+
+    - name: Remove the RSA CA and the ECDSA CA from the user CA file
+      ansible.builtin.lineinfile:
+        path: /etc/ssh/sshd-test-user-ca.pub
+        line: "{{ lookup('ansible.builtin.file', sshd_test_work_dir ~ '/' ~ item ~ '.pub') }}"
+        state: absent
+      loop: [rsa_ca, ecdsa_ca]

@@ -1,0 +1,86 @@
+---
+# The first run of the role on the fresh hosts. Molecule runs this playbook
+# three times: in the converge step, again in the idempotence step, and with
+# --check in the check step. Each run checks its own results.
+- name: Run the role on each host
+  hosts: sshd_test
+  tasks:
+    # The idempotence step skips the tasks with this tag.
+    - name: Note that this run is the converge step
+      ansible.builtin.set_fact:
+        sshd_test_first_run: true
+      when: not ansible_check_mode
+      tags: molecule-idempotence-notest
+
+    - name: Record the state before the run in check mode
+      ansible.builtin.include_tasks: ../resources/tasks/snapshot.yml
+      when: ansible_check_mode
+
+    - name: Run the role
+      ansible.builtin.include_role:
+        name: hoeze.hardening.sshd_crypto
+
+    - name: Check the results of the converge step
+      when: sshd_test_first_run | default(false)
+      block:
+        # The role checks the login only after an apply.
+        - name: Check that the first run applies the configuration and checks a new connection
+          ansible.builtin.assert:
+            that:
+              - __sshd_crypto_apply is changed
+              - __sshd_crypto_login_after is not skipped
+              - "'SSH2_MSG_NEWKEYS received' in __sshd_crypto_login_after['stderr']"
+            fail_msg: >-
+              Apply: {{ __sshd_crypto_apply | default('no result') }}.
+              New connection: {{ __sshd_crypto_login_after | default('no result') }}
+            quiet: true
+
+        # The stock files have only commented-out Match blocks.
+        - name: Check that no host warns about keywords of the role in Match blocks
+          ansible.builtin.assert:
+            that:
+              - __sshd_crypto_match_warning is skipped
+            fail_msg: "Match warning of {{ inventory_hostname }}: {{ __sshd_crypto_match_warning['msg'] | default('') }}"
+            quiet: true
+
+        - name: Check the first run on u2204 without IPv6
+          when: inventory_hostname == 'u2204'
+          block:
+            - name: Read whether IPv6 is disabled on u2204
+              ansible.builtin.slurp:
+                src: /proc/sys/net/ipv6/conf/lo/disable_ipv6
+              register: sshd_test_ipv6_disabled
+
+            - name: Read the effective sshd configuration of u2204
+              ansible.builtin.command:
+                argv: [/usr/sbin/sshd, -T]
+              register: sshd_test_effective
+              changed_when: false
+
+            # "sshd -T" lists [::]:22, so the connection checks of the role must use 127.0.0.1.
+            - name: Check that u2204 runs without IPv6 and that "sshd -T" lists [::]:22
+              ansible.builtin.assert:
+                that:
+                  - sshd_test_ipv6_disabled['content'] | b64decode | trim == '1'
+                  - "'listenaddress [::]:22' in sshd_test_effective['stdout_lines']"
+                fail_msg: >-
+                  disable_ipv6: {{ sshd_test_ipv6_disabled['content'] | b64decode | trim }}.
+                  "sshd -T" lists: {{ sshd_test_effective['stdout_lines'] | select('match', 'listenaddress ') | join(', ') }}
+                quiet: true
+
+    - name: Check that the idempotence run applies nothing and checks no new connection
+      ansible.builtin.assert:
+        that:
+          - __sshd_crypto_apply is skipped
+          - __sshd_crypto_login_after is skipped
+        fail_msg: >-
+          Apply: {{ __sshd_crypto_apply | default('no result') }}.
+          New connection: {{ __sshd_crypto_login_after | default('no result') }}
+        quiet: true
+      when:
+        - not ansible_check_mode
+        - not sshd_test_first_run | default(false)
+
+    - name: Check that check mode changes nothing
+      ansible.builtin.include_tasks: ../resources/tasks/no_change.yml
+      when: ansible_check_mode

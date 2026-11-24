@@ -1,0 +1,19 @@
+---
+# Checks that the run of the role changed nothing, from the results that the
+# role registered in this run of ansible-playbook. These are all tasks of the
+# role that can report a change. A task that did not run has no result.
+# Needs the facts of snapshot.yml.
+- name: Check that the run changed nothing
+  ansible.builtin.assert:
+    that:
+      - __sshd_crypto_write | default({}) is not changed
+      - __sshd_crypto_apply | default({}) is not changed
+      - __sshd_crypto_privsep_dir_result | default({}) is not changed
+    fail_msg: >-
+      The run changed something. Write: {{ __sshd_crypto_write | default('no result') }}.
+      Apply: {{ __sshd_crypto_apply | default('no result') }}.
+      /run/sshd: {{ __sshd_crypto_privsep_dir_result | default('no result') }}.
+    quiet: true
+
+- name: Check that the files and the command line of sshd are unchanged
+  ansible.builtin.include_tasks: unchanged.yml

@@ -1,0 +1,65 @@
+---
+# Connects from the controller to the sshd of the host, once for each item of
+# sshd_test_ssh_checks, in the order of the list. The ssh options are those of
+# the connection checks of the old test script. Each item has these keys:
+#   label    What the check tests, for the messages
+#   options  ssh options. ssh uses the first value of each option, so these
+#            win over the options of this file.
+#   key      The private key in the work directory. Default: id
+#   expect   accepted: the login works.
+#            rejected: the login fails, and the output contains message.
+#            denied: the login fails with "Permission denied".
+#            host_certificate: the login works with a known_hosts file that
+#              trusts only the host CA, and sshd shows a host certificate.
+#            strict_kex: the output of -vvv contains "will use strict KEX ordering".
+#            closed_after_kex: the key exchange completes, and the output has
+#              no "Permission denied".
+#   message  For rejected: the text that the output must contain
+#
+# ConnectionAttempts covers the short time after a reload in which sshd does
+# not listen.
+- name: Connect from the controller to sshd
+  ansible.builtin.command:
+    argv: >-
+      {{ ['ssh', '-v']
+         + (['-vv'] if item['expect'] == 'strict_kex' else [])
+         + (['-o', 'StrictHostKeyChecking=yes', '-o', 'UserKnownHostsFile=' ~ sshd_test_work_dir ~ '/known_hosts_ca',
+             '-o', 'GlobalKnownHostsFile=/dev/null'] if item['expect'] == 'host_certificate' else [])
+         + item['options'] | default([])
+         + ['-p', ansible_port | string, '-F', '/dev/null', '-o', 'IdentitiesOnly=yes', '-o', 'IdentityAgent=none',
+            '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=/dev/null',
+            '-o', 'ConnectTimeout=10', '-o', 'ConnectionAttempts=3',
+            '-i', sshd_test_work_dir ~ '/' ~ item['key'] | default('id'), '-l', 'root', '127.0.0.1', 'true'] }}
+  loop: "{{ sshd_test_ssh_checks }}"
+  loop_control:
+    label: "{{ item['label'] }}"
+  register: sshd_test_ssh_results
+  delegate_to: localhost
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Check the result of each connection
+  ansible.builtin.assert:
+    that:
+      - >-
+        (check['expect'] == 'accepted' and item['rc'] == 0)
+        or (check['expect'] == 'rejected' and item['rc'] != 0 and check['message'] in item['stderr'])
+        or (check['expect'] == 'denied' and item['rc'] != 0 and 'Permission denied' in item['stderr'])
+        or (check['expect'] == 'host_certificate' and item['rc'] == 0 and 'Server host certificate: ' in item['stderr'])
+        or (check['expect'] == 'strict_kex' and 'will use strict KEX ordering' in item['stderr'])
+        or (check['expect'] == 'closed_after_kex' and 'SSH2_MSG_NEWKEYS received' in item['stderr']
+            and 'Permission denied' not in item['stderr'])
+    fail_msg: >-
+      {{ inventory_hostname }} {{ check['label'] }}: expected
+      {{ check['expect'] }}{{ ' with "' ~ check['message'] ~ '"' if check['message'] is defined else '' }},
+      but ssh exits with {{ item['rc'] }}:
+      {{ item['stderr_lines'] | reject('match', 'debug[0-9]: ') | join(' ') }}
+    success_msg: >-
+      {{ inventory_hostname }} {{ check['label'] }}: {{ check['expect'] }}
+      {{ item['stderr'] | regex_search('(kex: algorithm: |Server host certificate: )\S+') or '' }}
+  loop: "{{ sshd_test_ssh_results['results'] }}"
+  loop_control:
+    label: "{{ item['item']['label'] }}"
+  vars:
+    check: "{{ item['item'] }}"

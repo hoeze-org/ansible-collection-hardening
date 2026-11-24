@@ -1,0 +1,34 @@
+---
+# "sshd -T" lists a port on which the running sshd does not listen, like a
+# ListenStream in a drop-in for ssh.socket on Ubuntu. Without a reload, sshd
+# does not listen on the new port. The role must fail before it reloads sshd,
+# and its message must name the host and the port, and PerSourcePenalties as
+# another cause.
+- name: Run the role on deb13 with a port on which sshd does not listen
+  hosts: deb13
+  tasks:
+    # Each line goes to the top, so the file starts with Port 2299, then Port 22.
+    - name: Add Port lines at the top of /etc/ssh/sshd_config
+      ansible.builtin.lineinfile:
+        path: /etc/ssh/sshd_config
+        line: "{{ item }}"
+        insertbefore: BOF
+      loop: [Port 22, Port 2299]
+
+    - name: Run the role, which must fail because the connection checks cannot reach sshd
+      ansible.builtin.include_tasks: ../resources/tasks/role_must_fail.yml
+      vars:
+        sshd_test_failed_task: Stop with the original error
+        sshd_test_failure: >-
+          "Check that the connection checks reach sshd" failed: .*cannot reach sshd at 127\.0\.0\.1 port 2299.*From OpenSSH
+          9\.8, PerSourcePenalties refuses an address.*The sshd configuration files are as before the run\.
+
+    - name: Remove the Port lines from /etc/ssh/sshd_config
+      ansible.builtin.lineinfile:
+        path: /etc/ssh/sshd_config
+        line: "{{ item }}"
+        state: absent
+      loop: [Port 2299, Port 22]
+
+    - name: Compare the host with its baseline
+      ansible.builtin.include_tasks: ../resources/tasks/baseline.yml

@@ -1,0 +1,187 @@
+---
+- name: Create the test keys and certificates on the controller
+  hosts: sshd_test
+  gather_facts: false
+  tasks:
+    - name: Create the work directory
+      ansible.builtin.file:
+        path: "{{ sshd_test_work_dir }}"
+        state: directory
+        mode: "0700"
+      delegate_to: localhost
+      run_once: true
+
+    # id is the key of Ansible and of most checks. The user CA signs id_cert
+    # and id_rsa_cert, which are not in authorized_keys. The host CA signs the
+    # host keys in certificates.yml. The RSA CA and the ECDSA CA each sign one
+    # user key for the user_ca_keys cases of edge_cases. The RSA keys have 3072
+    # bits, except id_rsa_1024, which is below RequiredRSASize of the role.
+    - name: Create the user keys and the CA keys
+      ansible.builtin.command:
+        argv: "{{ ['ssh-keygen', '-q', '-t', item['type']] + (['-b', item['bits'] | default(3072) | string] if item['type'] == 'rsa' else [])
+                  + ['-N', '', '-C', item['comment'], '-f', sshd_test_work_dir ~ '/' ~ item['name']] }}"
+        creates: "{{ sshd_test_work_dir }}/{{ item['name'] }}"
+      loop:
+        - {name: id, type: ed25519, comment: sshd-test}
+        - {name: id_ecdsa, type: ecdsa, comment: sshd-test-ecdsa}
+        - {name: id_rsa, type: rsa, comment: sshd-test-rsa}
+        - {name: id_rsa_1024, type: rsa, bits: 1024, comment: sshd-test-rsa-1024}
+        - {name: user_ca, type: ed25519, comment: sshd-test-user-ca}
+        - {name: host_ca, type: ed25519, comment: sshd-test-host-ca}
+        - {name: id_cert, type: ed25519, comment: sshd-test-cert}
+        - {name: id_rsa_cert, type: rsa, comment: sshd-test-rsa-cert}
+        - {name: rsa_ca, type: rsa, comment: sshd-test-rsa-ca}
+        - {name: ecdsa_ca, type: ecdsa, comment: sshd-test-ecdsa-ca}
+        - {name: id_rsa_ca, type: ed25519, comment: sshd-test-rsa-ca-cert}
+        - {name: id_ecdsa_ca, type: ed25519, comment: sshd-test-ecdsa-ca-cert}
+      loop_control:
+        label: "{{ item['name'] }}"
+      delegate_to: localhost
+      run_once: true
+
+    - name: Sign the user certificates
+      ansible.builtin.command:
+        argv: "{{ ['ssh-keygen', '-q', '-s', sshd_test_work_dir ~ '/' ~ item['ca']] + item['options'] | default([])
+                  + ['-I', item['identity'], '-n', 'root', sshd_test_work_dir ~ '/' ~ item['key'] ~ '.pub'] }}"
+        creates: "{{ sshd_test_work_dir }}/{{ item['key'] }}-cert.pub"
+      loop:
+        - {key: id_cert, ca: user_ca, identity: sshd-test-user}
+        - {key: id_rsa_cert, ca: user_ca, identity: sshd-test-user}
+        - {key: id_rsa_ca, ca: rsa_ca, identity: sshd-test-user-rsa-ca, options: [-t, rsa-sha2-512]}
+        - {key: id_ecdsa_ca, ca: ecdsa_ca, identity: sshd-test-user-ecdsa-ca}
+      loop_control:
+        label: "{{ item['key'] }}"
+      delegate_to: localhost
+      run_once: true
+
+    - name: Read the size of the RSA user keys of the tests
+      ansible.builtin.command:
+        argv: [ssh-keygen, -l, -f, "{{ sshd_test_work_dir }}/{{ item }}.pub"]
+      loop: [id_rsa, id_rsa_1024]
+      register: sshd_test_rsa_key_sizes
+      delegate_to: localhost
+      run_once: true
+      changed_when: false
+
+    - name: Check that the RSA user keys of the tests have 3072 and 1024 bits
+      ansible.builtin.assert:
+        that:
+          - sshd_test_rsa_key_sizes['results'] | map(attribute='stdout') | map('split', ' ') | map('first') | list == ['3072', '1024']
+        fail_msg: "ssh-keygen -l: {{ sshd_test_rsa_key_sizes['results'] | map(attribute='stdout') | join('; ') }}"
+        quiet: true
+      delegate_to: localhost
+      run_once: true
+
+    - name: Read the certificate of the RSA CA
+      ansible.builtin.command:
+        argv: [ssh-keygen, -L, -f, "{{ sshd_test_work_dir }}/id_rsa_ca-cert.pub"]
+      register: sshd_test_rsa_ca_certificate
+      changed_when: false
+      delegate_to: localhost
+      run_once: true
+
+    - name: Check that the RSA CA signs with rsa-sha2-512
+      ansible.builtin.assert:
+        that:
+          - >-
+            sshd_test_rsa_ca_certificate['stdout'] is search('Signing CA: RSA .*\(using rsa-sha2-512\)')
+        fail_msg: "{{ sshd_test_rsa_ca_certificate['stdout_lines'] | select('search', 'Signing CA') | join(' ') }}"
+        quiet: true
+      delegate_to: localhost
+      run_once: true
+
+    - name: Write the authorized_keys file for root, with the ed25519, ECDSA and RSA user keys
+      ansible.builtin.copy:
+        dest: "{{ sshd_test_work_dir }}/authorized_keys"
+        content: |
+          {{ lookup('ansible.builtin.file', sshd_test_work_dir ~ '/id.pub') }}
+          {{ lookup('ansible.builtin.file', sshd_test_work_dir ~ '/id_ecdsa.pub') }}
+          {{ lookup('ansible.builtin.file', sshd_test_work_dir ~ '/id_rsa.pub') }}
+          {{ lookup('ansible.builtin.file', sshd_test_work_dir ~ '/id_rsa_1024.pub') }}
+        mode: "0600"
+      delegate_to: localhost
+      run_once: true
+
+    - name: Write a known_hosts file that trusts only the host CA
+      ansible.builtin.copy:
+        dest: "{{ sshd_test_work_dir }}/known_hosts_ca"
+        content: |
+          @cert-authority * {{ lookup('ansible.builtin.file', sshd_test_work_dir ~ '/host_ca.pub') }}
+        mode: "0600"
+      delegate_to: localhost
+      run_once: true
+
+- name: Build the images and start the containers
+  hosts: sshd_test
+  gather_facts: false
+  tasks:
+    # The builds of the hosts run in parallel. --pull=newer gets the newest
+    # base image, and the build installs the newest OpenSSH of each system.
+    - name: Build the image of the host
+      containers.podman.podman_image:
+        name: localhost/sshd-test
+        tag: "{{ inventory_hostname }}"
+        path: "{{ playbook_dir }}/../resources"
+        build:
+          file: "{{ playbook_dir }}/../resources/Containerfile"
+          extra_args: >-
+            --pull=newer --build-arg BASE=docker.io/library/{{ sshd_test_image }} {{ sshd_test_podman_build_opts }}
+        force: true
+      delegate_to: localhost
+      become: "{{ sshd_test_podman_rootful }}"
+
+    - name: Start the container of the host
+      containers.podman.podman_container:
+        name: sshd-test-{{ inventory_hostname }}
+        image: localhost/sshd-test:{{ inventory_hostname }}
+        systemd: always
+        # podman gives no AUDIT_WRITE by default. In a rootful container,
+        # sshd as root then gets EPERM when it writes the audit record of a
+        # login, and ends the login with "fatal: linux_audit_write_entry
+        # failed". Some podman 4.x releases drop SYS_CHROOT from the
+        # defaults, and sshd needs it for the chroot of its privilege
+        # separation. ansible-test adds both for the same reasons.
+        cap_add:
+          - AUDIT_WRITE
+          - SYS_CHROOT
+        publish:
+          - 127.0.0.1:{{ ansible_port }}:22
+        sysctl: "{{ sshd_test_sysctl | default(omit) }}"
+        recreate: true
+        state: started
+      delegate_to: localhost
+      become: "{{ sshd_test_podman_rootful }}"
+
+    # podman exec reads the keys from stdin, so no shell quotes them.
+    - name: Install the authorized_keys file for root in the container
+      ansible.builtin.command:
+        argv:
+          - podman
+          - exec
+          - -i
+          - sshd-test-{{ inventory_hostname }}
+          - sh
+          - -c
+          - umask 077 && mkdir -p /root/.ssh && cat > /root/.ssh/authorized_keys
+        stdin: "{{ lookup('ansible.builtin.file', sshd_test_work_dir ~ '/authorized_keys') }}"
+      delegate_to: localhost
+      become: "{{ sshd_test_podman_rootful }}"
+      changed_when: true
+
+    - name: Wait until the container accepts SSH connections
+      ansible.builtin.wait_for_connection:
+        timeout: 180
+
+    - name: Read the version of the OpenSSH client in the container
+      ansible.builtin.command:
+        argv: [ssh, -V]
+      register: sshd_test_ssh_version
+      changed_when: false
+
+    - name: Show the version of OpenSSH in the container
+      ansible.builtin.assert:
+        that:
+          - sshd_test_ssh_version['stderr'] is match('OpenSSH_')
+        fail_msg: >-
+          "ssh -V" of {{ inventory_hostname }}: {{ sshd_test_ssh_version['stderr'] }}
+        success_msg: "{{ inventory_hostname }} started: {{ sshd_test_ssh_version['stderr'] }}"

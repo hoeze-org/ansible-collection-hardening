@@ -1,0 +1,14 @@
+---
+# Gives the host the stock configuration, as on a fresh host, and restarts sshd
+# with it. The stock configuration has no drop-in of the role.
+- name: Remove the drop-in of the role
+  ansible.builtin.file:
+    path: "{{ sshd_test_dropin }}"
+    state: absent
+
+# A restart waits until sshd is ready (Type=notify). A reload of the sshd of
+# Debian 12 does not, so the caller could change files before sshd reads them.
+- name: Restart sshd with the stock configuration
+  ansible.builtin.systemd_service:
+    name: "{{ sshd_test_unit }}"
+    state: restarted

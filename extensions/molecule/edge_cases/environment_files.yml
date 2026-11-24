@@ -1,0 +1,88 @@
+---
+- name: Run the role on deb12, where SSHD_OPTS sets a keyword of the role
+  hosts: deb12
+  tasks:
+    - name: Add a cipher option to SSHD_OPTS in /etc/default/ssh
+      ansible.builtin.lineinfile:
+        path: /etc/default/ssh
+        line: SSHD_OPTS="-oCiphers=aes256-gcm@openssh.com"
+
+    - name: Restart ssh with the cipher option
+      ansible.builtin.systemd_service:
+        name: ssh
+        state: restarted
+
+    - name: Record the state before the run
+      ansible.builtin.include_tasks: ../resources/tasks/snapshot.yml
+
+    - name: Run the role, which must fail at the check of the effective configuration
+      ansible.builtin.include_tasks: ../resources/tasks/role_must_fail.yml
+      vars:
+        sshd_test_failed_task: Stop with the original error
+        sshd_test_failure: >-
+          "Check that sshd uses the algorithms of the role" failed: .*reports another Ciphers.*The sshd
+          configuration files are as before the run\.
+
+    - name: Check that the files and the command line of sshd are unchanged
+      ansible.builtin.include_tasks: ../resources/tasks/unchanged.yml
+
+    - name: Remove the cipher option from /etc/default/ssh
+      ansible.builtin.lineinfile:
+        path: /etc/default/ssh
+        line: SSHD_OPTS="-oCiphers=aes256-gcm@openssh.com"
+        state: absent
+
+    # A reload would keep the option on the command line of sshd.
+    - name: Restart ssh without the cipher option
+      ansible.builtin.systemd_service:
+        name: ssh
+        state: restarted
+
+# systemd passes both unquoted options to sshd. sh would run the second one as
+# a command.
+- name: Run the role on el10, where OPTIONS has two unquoted options
+  hosts: el10
+  tasks:
+    - name: Add two unquoted options to OPTIONS in /etc/sysconfig/sshd
+      ansible.builtin.lineinfile:
+        path: /etc/sysconfig/sshd
+        line: OPTIONS=-oLogLevel=VERBOSE -oPubkeyAcceptedAlgorithms=+ecdsa-sha2-nistp256
+
+    - name: Restart sshd with the two options
+      ansible.builtin.systemd_service:
+        name: sshd
+        state: restarted
+
+    - name: Record the state before the run
+      ansible.builtin.include_tasks: ../resources/tasks/snapshot.yml
+
+    - name: Check that sshd runs with both unquoted options
+      ansible.builtin.assert:
+        that:
+          - "'-oLogLevel=VERBOSE -oPubkeyAcceptedAlgorithms=+ecdsa-sha2-nistp256' in sshd_test_cmdline_before"
+        fail_msg: "sshd runs with: {{ sshd_test_cmdline_before }}"
+        quiet: true
+
+    - name: Run the role, which must fail at the check of the effective configuration
+      ansible.builtin.include_tasks: ../resources/tasks/role_must_fail.yml
+      vars:
+        sshd_test_failed_task: Stop with the original error
+        sshd_test_failure: >-
+          "Check that sshd uses the algorithms of the role" failed: .*reports another
+          PubkeyAcceptedAlgorithms.*ecdsa-sha2-nistp256.*The sshd configuration files are as
+          before the run\.
+
+    - name: Check that the files and the command line of sshd are unchanged
+      ansible.builtin.include_tasks: ../resources/tasks/unchanged.yml
+
+    - name: Remove the two options from /etc/sysconfig/sshd
+      ansible.builtin.lineinfile:
+        path: /etc/sysconfig/sshd
+        line: OPTIONS=-oLogLevel=VERBOSE -oPubkeyAcceptedAlgorithms=+ecdsa-sha2-nistp256
+        state: absent
+
+    # A reload would keep the options on the command line of sshd.
+    - name: Restart sshd without the two options
+      ansible.builtin.systemd_service:
+        name: sshd
+        state: restarted

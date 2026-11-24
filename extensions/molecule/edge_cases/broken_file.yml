@@ -1,0 +1,41 @@
+---
+# A foreign file in sshd_config.d that sshd rejects. The role must fail at
+# the validation of the full configuration and remove its new drop-in again.
+# A lost race after a reload would make the new sshd read the broken file and
+# exit. After the repair, the next run applies the configuration.
+- name: Run the role on deb13 with a broken file in sshd_config.d, then repair it
+  hosts: deb13
+  tasks:
+    - name: Give the host the stock configuration
+      ansible.builtin.include_tasks: ../resources/tasks/stock_configuration.yml
+
+    - name: Add a file with an unknown keyword to sshd_config.d
+      ansible.builtin.copy:
+        dest: /etc/ssh/sshd_config.d/99-broken.conf
+        content: "NoSuchKeyword yes\n"
+        mode: "0644"
+
+    - name: Record the state before the run
+      ansible.builtin.include_tasks: ../resources/tasks/snapshot.yml
+
+    - name: Run the role, which must fail at the validation of the full configuration
+      ansible.builtin.include_tasks: ../resources/tasks/role_must_fail.yml
+      vars:
+        sshd_test_failed_task: Stop with the original error
+        sshd_test_failure: >-
+          "Validate the full sshd configuration" failed: .*NoSuchKeyword.*The sshd configuration files are as before
+          the run\.
+
+    - name: Check that the files and the command line of sshd are unchanged
+      ansible.builtin.include_tasks: ../resources/tasks/unchanged.yml
+
+    - name: Remove the broken file
+      ansible.builtin.file:
+        path: /etc/ssh/sshd_config.d/99-broken.conf
+        state: absent
+
+    - name: Run the role after the repair
+      ansible.builtin.include_tasks: ../resources/tasks/restore.yml
+
+    - name: Compare the host with its baseline
+      ansible.builtin.include_tasks: ../resources/tasks/baseline.yml

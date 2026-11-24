@@ -1,0 +1,19 @@
+---
+# A policy whose only key exchange sshd does not support. The role must stop
+# before it changes anything.
+- name: Run the role with a key exchange that sshd does not support
+  hosts: deb12
+  tasks:
+    - name: Record the state before the run
+      ansible.builtin.include_tasks: ../resources/tasks/snapshot.yml
+
+    - name: Check that the role stops because the ssh client lists too few of the allowed algorithms
+      ansible.builtin.include_tasks: ../resources/tasks/role_must_fail.yml
+      vars:
+        sshd_test_failed_task: Check that sshd supports enough of the allowed algorithms
+        sshd_test_failure: 'lists too few of the allowed algorithms'
+        sshd_crypto_allowed:
+          KexAlgorithms: [no-such-kex]
+
+    - name: Check that the files and the command line of sshd are unchanged
+      ansible.builtin.include_tasks: ../resources/tasks/unchanged.yml

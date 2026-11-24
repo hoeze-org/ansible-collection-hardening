@@ -1,0 +1,32 @@
+---
+# Settings for all scenarios. Run Molecule from the root of the repository,
+# because Molecule needs galaxy.yml in the working directory to install the
+# collection under test.
+#
+# The default scenario starts one systemd container per system, runs the role
+# and stores the state of each host as its baseline. The other scenarios use
+# these containers (shared_state), and each one must leave the hosts in the
+# state of the baseline. The default scenario removes the containers at the end.
+#
+# MOLECULE_DISTRO limits the run to one host of inventory/hosts.yml, for
+# example MOLECULE_DISTRO=el9. Without it, the scenarios use all hosts.
+ansible:
+  cfg:
+    defaults:
+      # The collections of ansible.cfg in the root of the repository, and
+      # those of ANSIBLE_HOME, where Molecule installs the collection under
+      # test if ANSIBLE_HOME is set
+      collections_path: ${MOLECULE_PROJECT_DIRECTORY}/.ansible/collections:${ANSIBLE_HOME:-~/.ansible}/collections:/usr/share/ansible/collections
+    ssh_connection:
+      control_path_dir: ${MOLECULE_EPHEMERAL_DIRECTORY}/sshd_test/cp
+  executor:
+    args:
+      ansible_playbook:
+        - --inventory=${MOLECULE_SCENARIO_DIRECTORY}/../inventory
+        - --limit=${MOLECULE_DISTRO:-sshd_test}
+  # The sequences name the playbooks of side_effect and verify. Molecule still
+  # needs a default playbook for each of these steps, or it skips the step.
+  playbooks:
+    side_effect: ../resources/playbooks/baseline.yml
+    verify: ../resources/playbooks/baseline.yml
+shared_state: true

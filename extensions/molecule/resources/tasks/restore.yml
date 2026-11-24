@@ -1,0 +1,14 @@
+---
+# Restores the hardened configuration at the end of a case. At that point,
+# the drop-in of the role is missing, or it lists other host keys. So this run
+# must apply the configuration.
+- name: Run the role
+  ansible.builtin.include_role:
+    name: hoeze.hardening.sshd_crypto
+
+- name: Check that the role applies the hardened configuration
+  ansible.builtin.assert:
+    that:
+      - __sshd_crypto_apply is changed
+    fail_msg: "Apply: {{ __sshd_crypto_apply | default('no result') }}"
+    quiet: true

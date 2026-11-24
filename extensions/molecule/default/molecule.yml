@@ -1,0 +1,15 @@
+---
+# Starts the containers, runs the role on the fresh hosts, configures the
+# certificates and stores the baseline of each host. Then it checks the
+# idempotence, check mode and the algorithms of the hardened sshd. Molecule
+# runs create before all scenarios and destroy after them (shared_state).
+scenario:
+  test_sequence:
+    - create
+    - converge
+    - side_effect certificates.yml
+    - idempotence
+    - check
+    - verify verify.yml
+    - verify ../resources/playbooks/baseline.yml
+    - destroy

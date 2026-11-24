@@ -1,0 +1,51 @@
+---
+# With "RefuseConnection yes" for unknown users, sshd closes the connection of
+# the checks after the key exchange, without "Permission denied". The run must
+# still pass the connection checks and apply the configuration.
+- name: Run the role on deb13 with RefuseConnection for unknown users
+  hosts: deb13
+  tasks:
+    - name: Give the host the stock configuration
+      ansible.builtin.include_tasks: ../resources/tasks/stock_configuration.yml
+
+    - name: Add a file that refuses the connections of unknown users
+      ansible.builtin.copy:
+        dest: /etc/ssh/sshd_config.d/90-refuse.conf
+        content: |
+          Match Invalid-User
+            RefuseConnection yes
+        mode: "0644"
+
+    - name: Run the role
+      ansible.builtin.include_role:
+        name: hoeze.hardening.sshd_crypto
+
+    - name: Check that the run applies the configuration
+      ansible.builtin.assert:
+        that:
+          - __sshd_crypto_apply is changed
+        fail_msg: "Apply: {{ __sshd_crypto_apply | default('no result') }}"
+        quiet: true
+
+    # The file takes effect only with the reload of the role, so this shows
+    # that the reload happened.
+    - name: Check that sshd closes the connection of an unknown user after the key exchange
+      ansible.builtin.include_tasks: ../resources/tasks/ssh_client.yml
+      vars:
+        sshd_test_ssh_checks:
+          - label: unknown user no-such-user
+            options: [-l, no-such-user]
+            expect: closed_after_kex
+
+    - name: Remove the file that refuses the connections of unknown users
+      ansible.builtin.file:
+        path: /etc/ssh/sshd_config.d/90-refuse.conf
+        state: absent
+
+    - name: Restart sshd without that file
+      ansible.builtin.systemd_service:
+        name: "{{ sshd_test_unit }}"
+        state: restarted
+
+    - name: Compare the host with its baseline
+      ansible.builtin.include_tasks: ../resources/tasks/baseline.yml

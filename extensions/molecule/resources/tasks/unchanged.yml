@@ -1,0 +1,24 @@
+---
+# Checks that the files and the command line of sshd are as snapshot.yml
+# recorded them before the run.
+- name: Read the state after the run
+  ansible.builtin.include_tasks: state.yml
+
+- name: Check that the files are unchanged
+  ansible.builtin.assert:
+    that:
+      - sshd_test_state == sshd_test_state_before
+    fail_msg: "The run changed files: {{ sshd_test_state_diff }}"
+    quiet: true
+  vars:
+    sshd_test_expected_state: "{{ sshd_test_state_before }}"
+
+- name: Read the command line of sshd after the run
+  ansible.builtin.include_tasks: sshd_cmdline.yml
+
+- name: Check that sshd keeps its command line
+  ansible.builtin.assert:
+    that:
+      - sshd_test_cmdline == sshd_test_cmdline_before
+    fail_msg: "sshd ran with: {{ sshd_test_cmdline_before }}. Now it runs with: {{ sshd_test_cmdline }}"
+    quiet: true

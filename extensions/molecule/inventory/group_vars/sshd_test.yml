@@ -1,0 +1,52 @@
+---
+# Ansible connects to the published port of each container with the test key
+# of create.yml. The containers get new host keys at each run.
+ansible_host: 127.0.0.1
+ansible_user: root
+ansible_ssh_private_key_file: "{{ sshd_test_work_dir }}/id"
+ansible_ssh_common_args: -F /dev/null -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
+
+# The test keys, the certificates and the baselines, on the controller.
+# destroy.yml removes the directory.
+sshd_test_work_dir: >-
+  {{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY')
+     or undef(hint='MOLECULE_EPHEMERAL_DIRECTORY is not set. Run the playbooks with Molecule.') }}/sshd_test
+
+# PODMAN_ROOTFUL=true runs podman with sudo, as in CI. Locally, podman runs rootless.
+sshd_test_podman_rootful: "{{ lookup('ansible.builtin.env', 'PODMAN_ROOTFUL', default='false') | bool }}"
+# Extra options for "podman build", for example --network=host behind a proxy
+sshd_test_podman_build_opts: "{{ lookup('ansible.builtin.env', 'PODMAN_BUILD_OPTS', default='') }}"
+
+# OpenSSH 8.9p1 (u2204) does not know RequiredRSASize, so the role writes it
+# only on the other hosts.
+sshd_test_required_rsa_size: "{{ inventory_hostname != 'u2204' }}"
+
+# The systemd unit of sshd
+sshd_test_unit: "{{ 'sshd' if inventory_hostname is match('el') else 'ssh' }}"
+
+# The drop-in that the role writes
+sshd_test_dropin: /etc/ssh/sshd_config.d/10-hardening.conf
+
+# Items of sshd_test_ssh_checks (resources/tasks/ssh_client.yml) with the weak
+# key exchange of the checks. The stock configuration accepts it, and the
+# configuration of the role rejects it.
+sshd_test_weak_kex_accepted:
+  - label: ecdh-sha2-nistp256
+    options: [-o, KexAlgorithms=ecdh-sha2-nistp256]
+    expect: accepted
+sshd_test_weak_kex_rejected:
+  - label: ecdh-sha2-nistp256
+    options: [-o, KexAlgorithms=ecdh-sha2-nistp256]
+    expect: rejected
+    message: no matching key exchange method
+
+# The differences between sshd_test_state (resources/tasks/state.yml) and
+# sshd_test_expected_state, for the messages of failed checks
+sshd_test_state_diff: >-
+  {%- set ns = namespace(lines=[]) -%}
+  {%- for path in (sshd_test_state.keys() | list + sshd_test_expected_state.keys() | list) | unique(case_sensitive=true) | sort -%}
+  {%-   if sshd_test_state.get(path) != sshd_test_expected_state.get(path) -%}
+  {%-     set ns.lines = ns.lines + [path ~ ' is ' ~ sshd_test_state.get(path, 'absent') ~ ', expected ' ~ sshd_test_expected_state.get(path, 'absent')] -%}
+  {%-   endif -%}
+  {%- endfor -%}
+  {{ ns.lines | join('; ') }}

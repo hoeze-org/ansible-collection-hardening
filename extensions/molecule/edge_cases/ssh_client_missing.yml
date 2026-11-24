@@ -1,0 +1,28 @@
+---
+# The role asks the ssh client /usr/bin/ssh which algorithms OpenSSH supports.
+# Without the client, the role fails at this "ssh -Q" task, before any change.
+- name: Run the role on el9 without the ssh client
+  hosts: el9
+  tasks:
+    - name: Move the ssh client away
+      ansible.builtin.command:
+        argv: [mv, /usr/bin/ssh, /root/ssh]
+      changed_when: true
+
+    - name: Record the state before the run
+      ansible.builtin.include_tasks: ../resources/tasks/snapshot.yml
+
+    # The task has a loop, so its msg is only "One or more items failed".
+    - name: Run the role, which must fail at "ssh -Q" because the ssh client is missing
+      ansible.builtin.include_tasks: ../resources/tasks/role_must_fail.yml
+      vars:
+        sshd_test_failed_task: Ask the ssh client which algorithms OpenSSH supports
+        sshd_test_failure: 'One or more items failed'
+
+    - name: Check that the files and the command line of sshd are unchanged
+      ansible.builtin.include_tasks: ../resources/tasks/unchanged.yml
+
+    - name: Move the ssh client back
+      ansible.builtin.command:
+        argv: [mv, /root/ssh, /usr/bin/ssh]
+      changed_when: true

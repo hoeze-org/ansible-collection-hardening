@@ -1,0 +1,42 @@
+---
+# Runs the role, which must fail at the task sshd_test_failed_task with a
+# message that matches the regular expression sshd_test_failure. The role gets
+# the variables of the include_tasks call, for example sshd_crypto_allowed.
+#
+# The role must also fail before "Apply the configuration to sshd". The role
+# sets __sshd_crypto_apply to {} before it writes a file, so {} shows that the
+# run applied nothing. A case in which the role fails after the apply sets
+# sshd_test_fails_after_apply to true, which skips this check.
+- name: Run the role, which must fail
+  block:
+    - name: Run the role
+      ansible.builtin.include_role:
+        name: hoeze.hardening.sshd_crypto
+
+    - name: Stop because the role did not fail
+      ansible.builtin.fail:
+        msg: The role passed, but it must fail at "{{ sshd_test_failed_task }}".
+
+  rescue:
+    - name: Check that the role failed at the expected task, with the expected message
+      ansible.builtin.assert:
+        that:
+          - ansible_failed_task['name'] == sshd_test_failed_task
+          - ansible_failed_result['msg'] is search('(?s)' ~ sshd_test_failure)
+        fail_msg: >-
+          Expected a failure of "{{ sshd_test_failed_task }}" with a message that matches
+          {{ sshd_test_failure }}. Got a failure of "{{ ansible_failed_task['name'] }}":
+          {{ ansible_failed_result['msg'] | default('no message') }}
+        quiet: true
+
+    # Some failures come before the reset, for example in the checks of the
+    # policy. There the result is missing, and default({}) covers it.
+    - name: Check that the role failed before the apply
+      ansible.builtin.assert:
+        that:
+          - __sshd_crypto_apply | default({}) == {}
+        fail_msg: >-
+          "Apply the configuration to sshd" ran:
+          {{ __sshd_crypto_apply | default('no result') }}
+        quiet: true
+      when: not sshd_test_fails_after_apply | default(false)

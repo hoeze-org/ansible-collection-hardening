@@ -1,0 +1,19 @@
+---
+# The weak key exchange of the connection checks is curve25519-sha256, which
+# the policy allows. The two reads of the offer of the running sshd need a key
+# exchange that the policy does not allow, so the role must stop.
+- name: Run the role with the weak key exchange of the checks in the policy
+  hosts: deb13
+  tasks:
+    - name: Record the state before the run
+      ansible.builtin.include_tasks: ../resources/tasks/snapshot.yml
+
+    - name: Check that the role rejects a weak key exchange that the policy allows
+      ansible.builtin.include_tasks: ../resources/tasks/role_must_fail.yml
+      vars:
+        sshd_test_failed_task: Check that the policy does not allow the weak key exchange of the checks
+        sshd_test_failure: 'sshd_crypto_check_weak_kex is curve25519-sha256, but KexAlgorithms'
+        sshd_crypto_check_weak_kex: curve25519-sha256
+
+    - name: Check that the files and the command line of sshd are unchanged
+      ansible.builtin.include_tasks: ../resources/tasks/unchanged.yml

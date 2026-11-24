@@ -1,0 +1,48 @@
+---
+# Each case is a separate playbook that runs the role on a host or with a
+# policy that differs from the stock one. So each case runs in its own
+# ansible-playbook process and sees only the results that the role registers
+# in that case. The cases are grouped by topic, and each group ends with the
+# check that all hosts are in the state of their baseline. If a case leaves a
+# host changed, this check fails right after its group.
+scenario:
+  test_sequence:
+    # The environment files of the sshd unit pass options to sshd. The role
+    # must fail before it applies anything.
+    - side_effect environment_files.yml
+    - verify ../resources/playbooks/baseline.yml
+    # Host keys or HostKey lines that differ from the stock ones
+    - side_effect host_keys_extra_lines.yml
+    - side_effect host_keys_no_default.yml
+    - side_effect host_keys_small_rsa.yml
+    - verify ../resources/playbooks/baseline.yml
+    # Policies that the role must reject, and a host without the ssh client.
+    # The role must stop before it changes anything.
+    - side_effect policy_errors_unknown_keyword.yml
+    - side_effect policy_errors_no_kex_algorithms.yml
+    - side_effect policy_errors_weak_kex.yml
+    - side_effect policy_errors_small_required_rsa_size.yml
+    - side_effect policy_errors_too_few_algorithms.yml
+    - side_effect ssh_client_missing.yml
+    - verify ../resources/playbooks/baseline.yml
+    # The role fails after it applied its configuration, and it must roll back.
+    - side_effect rollback_check_fails_after_apply.yml
+    - side_effect rollback_reload_fails.yml
+    - verify ../resources/playbooks/baseline.yml
+    # sshd runs an older configuration than its files. The role must apply its
+    # configuration, also without a file change.
+    - side_effect stale_sshd.yml
+    - verify ../resources/playbooks/baseline.yml
+    # The CA keys in TrustedUserCAKeys. The role accepts an RSA CA. It fails on
+    # an ECDSA CA, because CASignatureAlgorithms of the role does not cover it.
+    - side_effect user_ca_keys_rsa_and_ecdsa_ca.yml
+    - side_effect user_ca_keys_ecdsa_ca.yml
+    - verify ../resources/playbooks/baseline.yml
+    # The configuration files of sshd: a broken file in sshd_config.d, a port
+    # on which sshd does not listen, RefuseConnection for unknown users, and
+    # Match blocks that set keywords of the role
+    - side_effect broken_file.yml
+    - side_effect wrong_port.yml
+    - side_effect refuse_connection.yml
+    - side_effect match_block.yml
+    - verify ../resources/playbooks/baseline.yml

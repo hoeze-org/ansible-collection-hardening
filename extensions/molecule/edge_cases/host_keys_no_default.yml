@@ -1,0 +1,101 @@
+---
+# The host keys exist only outside the default paths. The role must pass
+# with them. sshd starts with HostKey lines in /etc/ssh/sshd_config that name
+# them. The case removes these lines before the run, because the drop-in of
+# the role names the same keys, and the role fails if sshd would load a key
+# twice (host_keys_extra_lines.yml).
+- name: Run the role with host keys only outside the default paths
+  hosts: deb12
+  tasks:
+    - name: Create the directories for the copied and the moved host keys
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0700"
+      loop: [/etc/ssh/keys, /root/hk-default]
+
+    - name: Copy the ed25519 and RSA host keys to /etc/ssh/keys
+      ansible.builtin.copy:
+        src: /etc/ssh/ssh_host_{{ item }}_key
+        dest: /etc/ssh/keys/
+        remote_src: true
+        mode: preserve
+      loop: [ed25519, rsa]
+
+    - name: Find the files at the default paths of the host keys
+      ansible.builtin.find:
+        paths: /etc/ssh
+        patterns: ssh_host_*
+      register: sshd_test_moved_host_keys
+
+    - name: Move the files at the default paths of the host keys away
+      ansible.builtin.command:
+        argv: [mv, "{{ item['path'] }}", /root/hk-default/]
+      loop: "{{ sshd_test_moved_host_keys['files'] }}"
+      loop_control:
+        label: "{{ item['path'] }}"
+      changed_when: true
+
+    # Each line goes to the top of the file, so the ed25519 line ends up first.
+    - name: Add HostKey lines for the copies at the top of /etc/ssh/sshd_config
+      ansible.builtin.lineinfile:
+        path: /etc/ssh/sshd_config
+        line: HostKey /etc/ssh/keys/ssh_host_{{ item }}_key
+        insertbefore: BOF
+      loop: [rsa, ed25519]
+
+    # sshd reads the host keys again for each new connection.
+    - name: Restart sshd with the copied host keys
+      ansible.builtin.systemd_service:
+        name: "{{ sshd_test_unit }}"
+        state: restarted
+
+    # sshd keeps the configuration of its start until the role reloads it.
+    - name: Remove the HostKey lines for the copies
+      ansible.builtin.lineinfile:
+        path: /etc/ssh/sshd_config
+        line: HostKey /etc/ssh/keys/ssh_host_{{ item }}_key
+        state: absent
+      loop: [ed25519, rsa]
+
+    - name: Run the role with the copied host keys
+      ansible.builtin.include_role:
+        name: hoeze.hardening.sshd_crypto
+      vars:
+        # ed25519 twice: the role's check proves that sshd loads it once.
+        sshd_crypto_host_keys:
+          - /etc/ssh/keys/ssh_host_ed25519_key
+          - /etc/ssh/keys/ssh_host_rsa_key
+          - /etc/ssh/keys/ssh_host_ed25519_key
+
+    # The drop-in of the baseline lists the default paths. So the role must
+    # write the copies and reload sshd. Its connection checks after the reload
+    # show that sshd uses the copies.
+    - name: Check that the role applied its configuration
+      ansible.builtin.assert:
+        that:
+          - __sshd_crypto_apply is changed
+        fail_msg: "Apply: {{ __sshd_crypto_apply | default('no result') }}"
+        quiet: true
+
+    - name: Move the files back to the default paths of the host keys
+      ansible.builtin.command:
+        argv: [mv, "/root/hk-default/{{ item['path'] | basename }}", "{{ item['path'] }}"]
+      loop: "{{ sshd_test_moved_host_keys['files'] }}"
+      loop_control:
+        label: "{{ item['path'] }}"
+      changed_when: true
+
+    # The drop-in still lists the copies. So the role must write the default
+    # paths and reload sshd before the copies go away.
+    - name: Run the role with the host keys at the default paths
+      ansible.builtin.include_tasks: ../resources/tasks/restore.yml
+
+    - name: Remove the directories for the copied and the moved host keys
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop: [/etc/ssh/keys, /root/hk-default]
+
+    - name: Compare the host with its baseline
+      ansible.builtin.include_tasks: ../resources/tasks/baseline.yml

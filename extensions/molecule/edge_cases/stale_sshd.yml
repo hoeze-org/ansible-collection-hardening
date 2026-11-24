@@ -1,0 +1,90 @@
+---
+# Each fixture writes /etc/ssh/sshd_config.d/05-stale.conf, restarts sshd and
+# then removes the file. So the files are as before, but sshd runs an older
+# configuration. sshd reads the files of sshd_config.d in lexical order, so it
+# reads this file before the drop-in of the role. sshd uses the first value of
+# each keyword.
+
+# An older KexAlgorithms list that already rejects the weak key exchange of
+# the checks, as under a strict crypto policy. Only the comparison of the
+# lists finds it.
+- name: Run the role on u2404, where sshd started with an older KexAlgorithms list
+  hosts: u2404
+  tasks:
+    - name: Write an older KexAlgorithms list to 05-stale.conf
+      ansible.builtin.copy:
+        dest: /etc/ssh/sshd_config.d/05-stale.conf
+        content: "KexAlgorithms curve25519-sha256\n"
+        mode: "0644"
+
+    - name: Restart ssh with the older KexAlgorithms list
+      ansible.builtin.systemd_service:
+        name: ssh
+        state: restarted
+
+    - name: Remove 05-stale.conf
+      ansible.builtin.file:
+        path: /etc/ssh/sshd_config.d/05-stale.conf
+        state: absent
+
+    - name: Run the role
+      ansible.builtin.include_role:
+        name: hoeze.hardening.sshd_crypto
+
+    - name: Check that the role finds the older KexAlgorithms list and applies
+      ansible.builtin.assert:
+        that:
+          - __sshd_crypto_apply is changed
+          - __sshd_crypto_offer_report is not skipped
+          - "__sshd_crypto_offer_report['msg'] == 'The running sshd offers other algorithms: KexAlgorithms: curve25519-sha256'"
+        fail_msg: "Apply: {{ __sshd_crypto_apply }}. Offer report: {{ __sshd_crypto_offer_report }}"
+        quiet: true
+
+    - name: Check that sshd accepts the post-quantum key exchange after the run
+      ansible.builtin.include_tasks: ../resources/tasks/ssh_client.yml
+      vars:
+        sshd_test_ssh_checks:
+          - label: after the run, sntrup761x25519-sha512@openssh.com
+            options: [-o, KexAlgorithms=sntrup761x25519-sha512@openssh.com]
+            expect: accepted
+
+# sshd offers other ciphers, but it rejects the weak key exchange of the checks.
+- name: Run the role on u2604, where sshd started with other ciphers
+  hosts: u2604
+  tasks:
+    - name: Write another Ciphers list to 05-stale.conf
+      ansible.builtin.copy:
+        dest: /etc/ssh/sshd_config.d/05-stale.conf
+        content: "Ciphers aes256-gcm@openssh.com\n"
+        mode: "0644"
+
+    - name: Restart ssh with the other Ciphers list
+      ansible.builtin.systemd_service:
+        name: ssh
+        state: restarted
+
+    - name: Remove 05-stale.conf
+      ansible.builtin.file:
+        path: /etc/ssh/sshd_config.d/05-stale.conf
+        state: absent
+
+    - name: Run the role
+      ansible.builtin.include_role:
+        name: hoeze.hardening.sshd_crypto
+
+    - name: Check that the role finds the other ciphers in the offer of sshd and applies
+      ansible.builtin.assert:
+        that:
+          - __sshd_crypto_apply is changed
+          - __sshd_crypto_offer_report is not skipped
+          - "__sshd_crypto_offer_report['msg'] == 'The running sshd offers other algorithms: Ciphers: aes256-gcm@openssh.com'"
+        fail_msg: "Apply: {{ __sshd_crypto_apply }}. Offer report: {{ __sshd_crypto_offer_report }}"
+        quiet: true
+
+    - name: Check that sshd accepts the cipher of the role after the run
+      ansible.builtin.include_tasks: ../resources/tasks/ssh_client.yml
+      vars:
+        sshd_test_ssh_checks:
+          - label: after the run, chacha20-poly1305@openssh.com
+            options: [-o, Ciphers=chacha20-poly1305@openssh.com]
+            expect: accepted

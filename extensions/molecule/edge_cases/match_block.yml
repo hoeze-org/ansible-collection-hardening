@@ -1,0 +1,75 @@
+---
+# Match blocks that set keywords of the role, in a file in sshd_config.d and
+# at the end of /etc/ssh/sshd_config. "sshd -T" without -C does not show
+# them, so the role passes. It must warn with the file, the line and the
+# keyword of each such line, and of no other line. The drop-in of the role
+# sets PubkeyAcceptedAlgorithms outside of a Match block, and the warning
+# must not name it. sshd reads the new lines only on a reload or restart,
+# and the role does not apply anything, so the case does not restart sshd.
+- name: Run the role on deb13 with Match blocks that set keywords of the role
+  hosts: deb13
+  tasks:
+    - name: Add a file with a Match block that sets PubkeyAcceptedAlgorithms
+      ansible.builtin.copy:
+        dest: /etc/ssh/sshd_config.d/90-match.conf
+        content: |
+          # A file of the tests
+          Match User sshd-test-match
+            X11Forwarding no
+            PubkeyAcceptedAlgorithms ssh-ed25519
+        mode: "0644"
+
+    # sshd reads keywords in any case, and also as "keyword=value".
+    - name: Add a Match block that sets casignaturealgorithms at the end of /etc/ssh/sshd_config
+      ansible.builtin.blockinfile:
+        path: /etc/ssh/sshd_config
+        marker: "# {mark} sshd-test Match block"
+        block: |
+          Match Address 192.0.2.1
+            casignaturealgorithms=ssh-ed25519
+
+    - name: Read /etc/ssh/sshd_config
+      ansible.builtin.slurp:
+        src: /etc/ssh/sshd_config
+      register: sshd_test_sshd_config
+
+    - name: Record the state before the run
+      ansible.builtin.include_tasks: ../resources/tasks/snapshot.yml
+
+    - name: Run the role
+      ansible.builtin.include_role:
+        name: hoeze.hardening.sshd_crypto
+
+    - name: Check that the role warns about each keyword of the role in a Match block, and about no other line
+      ansible.builtin.assert:
+        that:
+          - __sshd_crypto_match_lines['stdout_lines'] == sshd_test_match_lines
+          - __sshd_crypto_match_warning is not skipped
+          - >-
+            __sshd_crypto_match_warning['msg']
+            is search('these lines set a keyword that the role sets or checks: ' ~ sshd_test_match_lines | join(', ') | regex_escape ~ '\.')
+          - >-
+            __sshd_crypto_match_warning['msg'] is search('"sshd -T" without -C does not show them')
+        fail_msg: "Lines: {{ __sshd_crypto_match_lines['stdout_lines'] }}. Warning: {{ __sshd_crypto_match_warning['msg'] | default('none') }}"
+        quiet: true
+      vars:
+        sshd_test_match_lines:
+          - >-
+            /etc/ssh/sshd_config line
+            {{ (sshd_test_sshd_config['content'] | b64decode).splitlines().index('  casignaturealgorithms=ssh-ed25519') + 1 }}:
+            casignaturealgorithms
+          - "/etc/ssh/sshd_config.d/90-match.conf line 4: PubkeyAcceptedAlgorithms"
+
+    - name: Check that the run changed nothing
+      ansible.builtin.include_tasks: ../resources/tasks/no_change.yml
+
+    - name: Remove the file with the Match block
+      ansible.builtin.file:
+        path: /etc/ssh/sshd_config.d/90-match.conf
+        state: absent
+
+    - name: Remove the Match block from /etc/ssh/sshd_config
+      ansible.builtin.blockinfile:
+        path: /etc/ssh/sshd_config
+        marker: "# {mark} sshd-test Match block"
+        state: absent

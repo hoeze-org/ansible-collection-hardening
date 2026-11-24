@@ -1,0 +1,79 @@
+---
+# The fixtures of the scenario, one play per host. On deb12 and u2404, the
+# play then checks that sshd shows the need for a change. cleanup.yml removes
+# the fixtures that the runs of the role leave.
+
+# deb12 gets the stock configuration, as a fresh host. sshd listens on [::]
+# and on the IPv4 addresses of the container, where the published port
+# arrives. So "sshd -T" lists no 0.0.0.0, and the connection checks of the
+# role use ::1.
+- name: Give deb12 the stock configuration, with sshd on [::] and on the IPv4 addresses
+  hosts: deb12
+  gather_facts: false
+  tasks:
+    - name: Give the host the stock configuration
+      ansible.builtin.include_tasks: ../resources/tasks/stock_configuration.yml
+
+    # The image has no "ip" command, so Ansible gathers no addresses.
+    - name: Read the addresses of the container
+      ansible.builtin.command:
+        argv: [hostname, -I]
+      register: sshd_test_addresses
+      changed_when: false
+
+    - name: Add the ListenAddress lines at the top of /etc/ssh/sshd_config
+      ansible.builtin.lineinfile:
+        path: /etc/ssh/sshd_config
+        line: ListenAddress {{ item }}
+        insertbefore: BOF
+      loop: "{{ sshd_test_addresses['stdout'].split() | reject('search', ':') | map('regex_replace', '$', ':22') | list + ['[::]:22'] }}"
+
+    - name: Restart sshd with the ListenAddress lines
+      ansible.builtin.systemd_service:
+        name: "{{ sshd_test_unit }}"
+        state: restarted
+
+    - name: Check that sshd runs the stock configuration
+      ansible.builtin.include_tasks: ../resources/tasks/ssh_client.yml
+      vars:
+        sshd_test_ssh_checks: "{{ sshd_test_weak_kex_accepted }}"
+
+- name: Make sshd on u2404 run the stock configuration while the drop-in is in place
+  hosts: u2404
+  gather_facts: false
+  tasks:
+    - name: Move the drop-in of the role to /root
+      ansible.builtin.command:
+        argv: [mv, "{{ sshd_test_dropin }}", /root/dropin]
+      changed_when: true
+
+    - name: Restart sshd with the stock configuration
+      ansible.builtin.systemd_service:
+        name: "{{ sshd_test_unit }}"
+        state: restarted
+
+    - name: Move the drop-in of the role back
+      ansible.builtin.command:
+        argv: [mv, /root/dropin, "{{ sshd_test_dropin }}"]
+      changed_when: true
+
+    - name: Add a comment for systemd to /etc/default/ssh
+      ansible.builtin.lineinfile:
+        path: /etc/default/ssh
+        line: "; comment for systemd"
+
+    - name: Check that sshd runs the stock configuration
+      ansible.builtin.include_tasks: ../resources/tasks/ssh_client.yml
+      vars:
+        sshd_test_ssh_checks: "{{ sshd_test_weak_kex_accepted }}"
+
+# sshd keeps running without D-Bus.
+- name: Stop D-Bus on u2604
+  hosts: u2604
+  gather_facts: false
+  tasks:
+    - name: Stop D-Bus
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        state: stopped
+      loop: [dbus.socket, dbus.service]

@@ -1,0 +1,19 @@
+---
+# sshd_crypto_allowed with a typo in a keyword: KexAlgorithm instead of
+# KexAlgorithms. The argument spec of the role rejects it.
+- name: Run the role with an unknown keyword in sshd_crypto_allowed
+  hosts: deb13
+  tasks:
+    - name: Record the state before the run
+      ansible.builtin.include_tasks: ../resources/tasks/snapshot.yml
+
+    - name: Check that the argument spec rejects the unknown keyword
+      ansible.builtin.include_tasks: ../resources/tasks/role_must_fail.yml
+      vars:
+        sshd_test_failed_task: "Validating arguments against arg spec 'main' - Restrict the sshd algorithms to ones without NIST curves, SHA-1 and CBC"
+        sshd_test_failure: 'sshd_crypto_allowed\.KexAlgorithm\. Supported parameters include'
+        sshd_crypto_allowed:
+          KexAlgorithm: [curve25519-sha256]
+
+    - name: Check that the files and the command line of sshd are unchanged
+      ansible.builtin.include_tasks: ../resources/tasks/unchanged.yml

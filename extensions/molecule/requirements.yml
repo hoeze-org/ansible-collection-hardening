@@ -1,0 +1,5 @@
+---
+# Collections that the Molecule scenarios need besides ansible-core
+collections:
+  - name: containers.podman
+    version: 1.21.2

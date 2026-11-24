@@ -1,0 +1,200 @@
+---
+# The algorithms, keys and certificates that the hardened sshd accepts, what
+# the role wrote on each system, and the host keys that sshd loads. The checks
+# of each host run in this order, because PerSourcePenalties of newer sshd
+# versions count the rejected connections. The last play compares the
+# defaults of the role with its argument spec.
+- name: Connect to the hardened sshd from the controller
+  hosts: sshd_test
+  gather_facts: false
+  tasks:
+    - name: Check the algorithms, user keys and certificates that sshd accepts
+      ansible.builtin.include_tasks: ../resources/tasks/ssh_client.yml
+      vars:
+        sshd_test_ssh_checks:
+          - {label: default client, expect: accepted}
+          - {label: curve25519-sha256 only, options: [-o, KexAlgorithms=curve25519-sha256], expect: accepted}
+          - label: aes128-ctr with hmac-sha2-512-etm@openssh.com
+            options: [-o, Ciphers=aes128-ctr, -o, MACs=hmac-sha2-512-etm@openssh.com]
+            expect: accepted
+          - label: aes128-ctr with hmac-sha2-256-etm@openssh.com
+            options: [-o, Ciphers=aes128-ctr, -o, MACs=hmac-sha2-256-etm@openssh.com]
+            expect: accepted
+          - label: aes128-ctr with umac-128-etm@openssh.com
+            options: [-o, Ciphers=aes128-ctr, -o, MACs=umac-128-etm@openssh.com]
+            expect: accepted
+          - label: diffie-hellman-group14-sha256
+            options: [-o, KexAlgorithms=diffie-hellman-group14-sha256]
+            expect: rejected
+            message: no matching key exchange method
+          - label: ecdh-sha2-nistp256
+            options: [-o, KexAlgorithms=ecdh-sha2-nistp256]
+            expect: rejected
+            message: no matching key exchange method
+          # OpenSSH negotiates no MAC for AEAD ciphers, so the MAC checks force a CTR cipher.
+          - label: hmac-sha2-256 (non-EtM)
+            options: [-o, Ciphers=aes128-ctr, -o, MACs=hmac-sha2-256]
+            expect: rejected
+            message: no matching MAC
+          - label: hmac-sha1-etm
+            options: [-o, Ciphers=aes128-ctr, -o, MACs=hmac-sha1-etm@openssh.com]
+            expect: rejected
+            message: no matching MAC
+          - {label: cipher chacha20-poly1305@openssh.com, options: [-o, Ciphers=chacha20-poly1305@openssh.com], expect: accepted}
+          - {label: cipher aes256-gcm@openssh.com, options: [-o, Ciphers=aes256-gcm@openssh.com], expect: accepted}
+          - {label: cipher aes128-gcm@openssh.com, options: [-o, Ciphers=aes128-gcm@openssh.com], expect: accepted}
+          - {label: cipher aes256-ctr, options: [-o, Ciphers=aes256-ctr], expect: accepted}
+          - {label: cipher aes192-ctr, options: [-o, Ciphers=aes192-ctr], expect: accepted}
+          - {label: aes128-cbc, options: [-o, Ciphers=aes128-cbc], expect: rejected, message: no matching cipher}
+          - {label: aes256-cbc, options: [-o, Ciphers=aes256-cbc], expect: rejected, message: no matching cipher}
+          - label: ecdsa host key
+            options: [-o, HostKeyAlgorithms=ecdsa-sha2-nistp256]
+            expect: rejected
+            message: no matching host key type
+          - label: ssh-rsa host key (SHA-1)
+            options: [-o, HostKeyAlgorithms=ssh-rsa]
+            expect: rejected
+            message: no matching host key type
+          - {label: ed25519 host key, options: [-o, HostKeyAlgorithms=ssh-ed25519], expect: accepted}
+          - {label: rsa-sha2-512 host key, options: [-o, HostKeyAlgorithms=rsa-sha2-512], expect: accepted}
+          - {label: rsa-sha2-256 host key, options: [-o, HostKeyAlgorithms=rsa-sha2-256], expect: accepted}
+          - {label: ecdsa user key, key: id_ecdsa, expect: denied}
+          - {label: ed25519 user certificate, key: id_cert, expect: accepted}
+          - {label: rsa user certificate, key: id_rsa_cert, expect: accepted}
+          - label: ed25519 host certificate
+            options: [-o, HostKeyAlgorithms=ssh-ed25519-cert-v01@openssh.com]
+            expect: host_certificate
+          - label: rsa host certificate
+            options: [-o, HostKeyAlgorithms=rsa-sha2-512-cert-v01@openssh.com]
+            expect: host_certificate
+          - {label: strict KEX, expect: strict_kex}
+
+- name: Check what the role wrote on each system
+  hosts: sshd_test
+  gather_facts: false
+  vars:
+    # The lines of the drop-in for the keywords that differ between the
+    # OpenSSH versions. OpenSSH 10.6 adds ssh-mldsa44-ed25519, and none of the
+    # test systems has it.
+    sshd_test_dropin_lines:
+      deb12:
+        - KexAlgorithms sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org
+      u2204:
+        - KexAlgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org
+      deb13:
+        - >-
+          KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org
+      u2604:
+        - >-
+          HostKeyAlgorithms
+          ssh-ed25519-cert-v01@openssh.com,rsa-sha2-512-cert-v01@openssh.com,rsa-sha2-256-cert-v01@openssh.com,ssh-ed25519,rsa-sha2-512,rsa-sha2-256
+        - CASignatureAlgorithms ssh-ed25519,sk-ssh-ed25519@openssh.com,rsa-sha2-512,rsa-sha2-256
+  tasks:
+    - name: Read the drop-in of the role
+      ansible.builtin.slurp:
+        src: "{{ sshd_test_dropin }}"
+      register: sshd_test_written
+
+    - name: Check the lines of the drop-in for the keywords that differ between OpenSSH versions
+      ansible.builtin.assert:
+        that:
+          - sshd_test_keyword_lines == [item]
+        fail_msg: "{{ inventory_hostname }}: expected {{ item }}, found {{ sshd_test_keyword_lines }}"
+        quiet: true
+      loop: "{{ sshd_test_dropin_lines[inventory_hostname] | default([]) }}"
+      loop_control:
+        label: "{{ item.split(' ') | first }}"
+      vars:
+        sshd_test_keyword_lines: "{{ (sshd_test_written['content'] | b64decode).splitlines() | select('match', item.split(' ') | first ~ ' ') | list }}"
+
+    - name: Remove the known_hosts file of the host key check
+      ansible.builtin.file:
+        path: "{{ sshd_test_work_dir }}/known_hosts-{{ inventory_hostname }}"
+        state: absent
+      delegate_to: localhost
+
+    # After the login, sshd sends every host key that it loaded
+    # (UpdateHostKeys), whatever HostKeyAlgorithms allows. The first login
+    # adds the host key, the second one adds the others.
+    - name: Log in twice with UpdateHostKeys
+      ansible.builtin.include_tasks: ../resources/tasks/ssh_client.yml
+      vars:
+        sshd_test_update_host_keys:
+          - -o
+          - UserKnownHostsFile={{ sshd_test_work_dir }}/known_hosts-{{ inventory_hostname }}
+          - -o
+          - StrictHostKeyChecking=accept-new
+          - -o
+          - UpdateHostKeys=yes
+        sshd_test_ssh_checks:
+          - {label: first login with UpdateHostKeys, options: "{{ sshd_test_update_host_keys }}", expect: accepted}
+          - {label: second login with UpdateHostKeys, options: "{{ sshd_test_update_host_keys }}", expect: accepted}
+
+    - name: Check that sshd sends no ECDSA host key
+      ansible.builtin.assert:
+        that:
+          - sshd_test_host_key_types == 'ssh-ed25519,ssh-rsa'
+        fail_msg: "{{ inventory_hostname }} sends the host key types {{ sshd_test_host_key_types }}"
+        quiet: true
+      vars:
+        sshd_test_host_key_types: >-
+          {{ lookup('ansible.builtin.file', sshd_test_work_dir ~ '/known_hosts-' ~ inventory_hostname)
+             | regex_findall('^\S+ (\S+) ', multiline=true) | unique | sort | join(',') }}
+
+    - name: Read the effective sshd configuration
+      ansible.builtin.command:
+        argv: [/usr/sbin/sshd, -T]
+      register: sshd_test_effective
+      changed_when: false
+
+    - name: Check that the role writes RequiredRSASize where sshd knows it, and that sshd uses it
+      ansible.builtin.assert:
+        that:
+          - sshd_test_rsa_size_written == (['RequiredRSASize 2048'] if sshd_test_required_rsa_size else [])
+          - sshd_test_rsa_size_effective == (['requiredrsasize 2048'] if sshd_test_required_rsa_size else [])
+        fail_msg: >-
+          {{ inventory_hostname }}: the role writes {{ sshd_test_rsa_size_written }},
+          and "sshd -T" reports {{ sshd_test_rsa_size_effective }}
+        quiet: true
+      vars:
+        sshd_test_rsa_size_written: "{{ (sshd_test_written['content'] | b64decode).splitlines() | select('search', '(?i)requiredrsasize') | list }}"
+        sshd_test_rsa_size_effective: "{{ sshd_test_effective['stdout_lines'] | map('lower') | select('match', 'requiredrsasize ') | list }}"
+
+    # Both keys are in authorized_keys. So on u2204, which has no
+    # RequiredRSASize, the 1024-bit key logs in. These checks come last,
+    # because PerSourcePenalties counts the denied login.
+    - name: Check that sshd accepts the 3072-bit RSA user key and denies the 1024-bit one
+      ansible.builtin.include_tasks: ../resources/tasks/ssh_client.yml
+      vars:
+        sshd_test_ssh_checks:
+          - {label: 3072-bit rsa user key, key: id_rsa, expect: accepted}
+          - label: 1024-bit rsa user key
+            key: id_rsa_1024
+            expect: "{{ 'denied' if sshd_test_required_rsa_size else 'accepted' }}"
+
+# ansible-doc shows the defaults of meta/argument_specs.yml, and the role uses
+# those of defaults/main.yml, so the two copies must match. The lookups run on
+# the controller. The play runs once on a host of the scenario, because the
+# --limit of config.yml excludes localhost.
+- name: Compare the defaults of the role with its argument spec
+  hosts: sshd_test
+  gather_facts: false
+  vars:
+    sshd_test_role_dir: "{{ playbook_dir }}/../../../roles/sshd_crypto"
+    sshd_test_role_defaults: "{{ lookup('ansible.builtin.file', sshd_test_role_dir ~ '/defaults/main.yml') | from_yaml }}"
+    sshd_test_spec_options: >-
+      {{ (lookup('ansible.builtin.file', sshd_test_role_dir ~ '/meta/argument_specs.yml') | from_yaml)['argument_specs']['main']['options'] }}
+  tasks:
+    - name: Check that each default of the argument spec equals the one in defaults/main.yml
+      ansible.builtin.assert:
+        that:
+          - item['key'] in sshd_test_role_defaults
+          - item['value']['default'] == sshd_test_role_defaults[item['key']]
+        fail_msg: >-
+          {{ item['key'] }}: meta/argument_specs.yml has {{ item['value']['default'] }},
+          defaults/main.yml has {{ sshd_test_role_defaults[item['key']] | default('no value') }}
+        quiet: true
+      loop: "{{ sshd_test_spec_options | dict2items | selectattr('value.default', 'defined') | list }}"
+      loop_control:
+        label: "{{ item['key'] }}"
+      run_once: true

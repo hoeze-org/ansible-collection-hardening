@@ -1,0 +1,37 @@
+---
+# Removes the fixtures of prepare.yml that the runs of the role leave.
+# Molecule also runs this playbook if the scenario fails.
+- name: Remove the ListenAddress lines on deb12
+  hosts: deb12
+  gather_facts: false
+  tasks:
+    - name: Remove the ListenAddress lines from /etc/ssh/sshd_config
+      ansible.builtin.lineinfile:
+        path: /etc/ssh/sshd_config
+        regexp: ^ListenAddress .*:22$
+        state: absent
+
+    - name: Restart sshd
+      ansible.builtin.systemd_service:
+        name: "{{ sshd_test_unit }}"
+        state: restarted
+
+- name: Remove the comment for systemd on u2404
+  hosts: u2404
+  gather_facts: false
+  tasks:
+    - name: Remove the comment for systemd from /etc/default/ssh
+      ansible.builtin.lineinfile:
+        path: /etc/default/ssh
+        line: "; comment for systemd"
+        state: absent
+
+- name: Start D-Bus on u2604 again
+  hosts: u2604
+  gather_facts: false
+  tasks:
+    - name: Start D-Bus
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        state: started
+      loop: [dbus.socket, dbus.service]

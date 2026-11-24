@@ -1,0 +1,20 @@
+# A systemd container with sshd for the tests of the role sshd_crypto.
+# extensions/molecule/default/create.yml adds the test keys at runtime, so the
+# image contains no keys besides the sshd host keys.
+ARG BASE
+FROM ${BASE}
+# The role runs sshd through systemd-run, which needs the D-Bus system bus.
+# On RHEL, the systemd package pulls in dbus. On Debian and Ubuntu, it is
+# only a recommendation, which --no-install-recommends skips.
+# pam_loginuid cannot write the loginuid in a rootless container, so it must be optional.
+RUN set -e; \
+  if command -v dnf >/dev/null; then \
+    dnf -y -q install systemd openssh-server openssh-clients python3; dnf clean all; \
+    systemctl enable sshd; \
+  else \
+    export DEBIAN_FRONTEND=noninteractive; apt-get -qq update; \
+    apt-get -qq install -y --no-install-recommends systemd systemd-sysv dbus openssh-server openssh-client python3; \
+    rm -rf /var/lib/apt/lists/*; \
+  fi; \
+  sed -i -E 's/^(session\s+)required(\s+pam_loginuid\.so)/\1optional\2/' /etc/pam.d/sshd
+CMD ["/sbin/init"]

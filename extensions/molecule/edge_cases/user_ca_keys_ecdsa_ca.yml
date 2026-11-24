@@ -1,0 +1,48 @@
+---
+# The CA check of the role fails if the user CA file has an ECDSA CA, because
+# CASignatureAlgorithms of the role does not cover it. The role fails before
+# it applies anything.
+
+# deb12 gets a relative path, which sshd resolves against its working
+# directory /. The first TrustedUserCAKeys line wins. sshd keeps running
+# without a restart, so its process stays the same.
+- name: Run the role on deb12 with an ECDSA CA at a relative path in TrustedUserCAKeys
+  hosts: deb12
+  tasks:
+    - name: Write the ECDSA CA to /sshd-test-ecdsa-ca.pub
+      ansible.builtin.copy:
+        src: "{{ sshd_test_work_dir }}/ecdsa_ca.pub"
+        dest: /sshd-test-ecdsa-ca.pub
+        mode: "0644"
+
+    - name: Add TrustedUserCAKeys with the relative path at the top of /etc/ssh/sshd_config
+      ansible.builtin.lineinfile:
+        path: /etc/ssh/sshd_config
+        line: TrustedUserCAKeys sshd-test-ecdsa-ca.pub
+        insertbefore: BOF
+
+    - name: Record the state before the run
+      ansible.builtin.include_tasks: ../resources/tasks/snapshot.yml
+
+    - name: Run the role, which must fail at the CA check
+      ansible.builtin.include_tasks: ../resources/tasks/role_must_fail.yml
+      vars:
+        sshd_test_failed_task: Stop with the original error
+        sshd_test_failure: >-
+          "Check that CASignatureAlgorithms covers the CA keys for user certificates" failed:
+          //sshd-test-ecdsa-ca\.pub \(TrustedUserCAKeys\) has CA keys of the types ecdsa-sha2-nistp256\. .*
+          The sshd configuration files are as before the run\.
+
+    - name: Check that the files and the command line of sshd are unchanged
+      ansible.builtin.include_tasks: ../resources/tasks/unchanged.yml
+
+    - name: Remove the TrustedUserCAKeys line with the relative path
+      ansible.builtin.lineinfile:
+        path: /etc/ssh/sshd_config
+        line: TrustedUserCAKeys sshd-test-ecdsa-ca.pub
+        state: absent
+
+    - name: Remove /sshd-test-ecdsa-ca.pub
+      ansible.builtin.file:
+        path: /sshd-test-ecdsa-ca.pub
+        state: absent

@@ -1,0 +1,16 @@
+---
+# The cases that need the check step of Molecule. Only --check sets
+# ansible_check_mode, which the role reads. Two hosts need a change: deb12 has
+# the stock configuration with sshd on [::] and on the IPv4 addresses, and
+# u2404 has a stale sshd. u2604 runs without D-Bus, so the role must stop
+# before any change. The check step runs converge.yml in check mode, which
+# must change nothing. The converge step runs it again and makes the change on
+# deb12 and u2404. On u2604, the role stops again. prepare.yml runs as a side effect, because Molecule runs
+# the prepare step only once for all scenarios (shared_state).
+scenario:
+  test_sequence:
+    - side_effect prepare.yml
+    - check
+    - converge
+    - cleanup
+    - verify ../resources/playbooks/baseline.yml

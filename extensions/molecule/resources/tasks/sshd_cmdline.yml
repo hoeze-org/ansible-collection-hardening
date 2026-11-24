@@ -1,0 +1,16 @@
+---
+# The command line of the running sshd, as the fact sshd_test_cmdline
+- name: Read the main process of sshd
+  ansible.builtin.systemd_service:
+    name: "{{ sshd_test_unit }}"
+  register: sshd_test_unit_status
+
+- name: Read the command line of the main process of sshd
+  ansible.builtin.slurp:
+    src: /proc/{{ sshd_test_unit_status['status']['MainPID'] }}/cmdline
+  register: sshd_test_cmdline_file
+
+# In the double-quoted scalar, YAML turns "\x00" into the NUL character.
+- name: Record the command line of sshd
+  ansible.builtin.set_fact:
+    sshd_test_cmdline: "{{ sshd_test_cmdline_file['content'] | b64decode | replace('\x00', ' ') | trim }}"

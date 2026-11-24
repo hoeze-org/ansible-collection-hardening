@@ -1,0 +1,86 @@
+---
+# After the first run, because RHEL creates its host keys at the first start
+# of sshd. The host CA signs the ed25519 and RSA host keys, and sshd trusts the
+# user CA. Then the state of each host becomes its baseline, which every
+# later scenario must keep.
+- name: Configure the host certificates and the user CA, and store the baseline
+  hosts: sshd_test
+  gather_facts: false
+  tasks:
+    - name: Read the ed25519 and RSA host keys
+      ansible.builtin.slurp:
+        src: /etc/ssh/ssh_host_{{ item }}_key.pub
+      loop: [ed25519, rsa]
+      register: sshd_test_host_keys
+
+    - name: Save the host keys on the controller
+      ansible.builtin.copy:
+        dest: "{{ sshd_test_work_dir }}/{{ inventory_hostname }}-{{ item['item'] }}.pub"
+        content: "{{ item['content'] | b64decode }}"
+        mode: "0600"
+      loop: "{{ sshd_test_host_keys['results'] }}"
+      loop_control:
+        label: "{{ item['item'] }}"
+      delegate_to: localhost
+
+    - name: Sign the host keys with the host CA
+      ansible.builtin.command:
+        argv:
+          - ssh-keygen
+          - -q
+          - -s
+          - "{{ sshd_test_work_dir }}/host_ca"
+          - -h
+          - -I
+          - sshd-test-{{ inventory_hostname }}
+          - -n
+          - 127.0.0.1
+          - "{{ sshd_test_work_dir }}/{{ inventory_hostname }}-{{ item }}.pub"
+      loop: [ed25519, rsa]
+      delegate_to: localhost
+      changed_when: true
+
+    - name: Install the host certificates
+      ansible.builtin.copy:
+        src: "{{ sshd_test_work_dir }}/{{ inventory_hostname }}-{{ item }}-cert.pub"
+        dest: /etc/ssh/ssh_host_{{ item }}_key-cert.pub
+        mode: "0644"
+      loop: [ed25519, rsa]
+
+    - name: Install the user CA
+      ansible.builtin.copy:
+        src: "{{ sshd_test_work_dir }}/user_ca.pub"
+        dest: /etc/ssh/sshd-test-user-ca.pub
+        mode: "0644"
+
+    - name: Configure the user CA and the host certificates in /etc/ssh/sshd_config
+      ansible.builtin.lineinfile:
+        path: /etc/ssh/sshd_config
+        line: "{{ item }}"
+      loop:
+        - TrustedUserCAKeys /etc/ssh/sshd-test-user-ca.pub
+        - HostCertificate /etc/ssh/ssh_host_ed25519_key-cert.pub
+        - HostCertificate /etc/ssh/ssh_host_rsa_key-cert.pub
+
+    - name: Restart sshd
+      ansible.builtin.systemd_service:
+        name: "{{ sshd_test_unit }}"
+        state: restarted
+
+    - name: Read the state of the host
+      ansible.builtin.include_tasks: ../resources/tasks/state.yml
+
+    - name: Create the directory of the baselines
+      ansible.builtin.file:
+        path: "{{ sshd_test_work_dir }}/baseline"
+        state: directory
+        mode: "0700"
+      delegate_to: localhost
+      run_once: true
+
+    - name: Store the state of the host as its baseline
+      ansible.builtin.copy:
+        dest: "{{ sshd_test_work_dir }}/baseline/{{ inventory_hostname }}.json"
+        content: "{{ sshd_test_state | to_nice_json }}\n"
+        mode: "0600"
+      delegate_to: localhost

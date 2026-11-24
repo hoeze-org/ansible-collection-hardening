@@ -1,0 +1,48 @@
+---
+# An admin added an active ECDSA HostKey line to /etc/ssh/sshd_config, and a
+# file in /etc/ssh/sshd_config.d with a HostKey line for the ed25519 key of
+# the role. sshd loads the HostKey lines of all files, so it would load the
+# ECDSA key, and the ed25519 key twice. The role must fail, name both keys,
+# and leave the files and sshd as before.
+- name: Run the role on u2204 with an ECDSA HostKey line and a second HostKey line for the ed25519 key
+  hosts: u2204
+  tasks:
+    # The checks of the role read the files with "sshd -T", so the case needs no
+    # restart. Without a restart, sshd keeps the configuration of the baseline.
+    - name: Add an ECDSA HostKey line at the top of /etc/ssh/sshd_config
+      ansible.builtin.lineinfile:
+        path: /etc/ssh/sshd_config
+        line: HostKey /etc/ssh/ssh_host_ecdsa_key
+        insertbefore: BOF
+
+    - name: Write a HostKey line for the ed25519 key to 05-host-key.conf
+      ansible.builtin.copy:
+        dest: /etc/ssh/sshd_config.d/05-host-key.conf
+        content: "HostKey /etc/ssh/ssh_host_ed25519_key\n"
+        mode: "0644"
+
+    - name: Record the state before the run
+      ansible.builtin.include_tasks: ../resources/tasks/snapshot.yml
+
+    - name: Run the role, which must fail at the check of the host keys
+      ansible.builtin.include_tasks: ../resources/tasks/role_must_fail.yml
+      vars:
+        sshd_test_failed_task: Stop with the original error
+        sshd_test_failure: >-
+          "Check that sshd loads only the host keys of the role" failed: .*Remove the HostKey lines for
+          /etc/ssh/ssh_host_ecdsa_key, /etc/ssh/ssh_host_ed25519_key from .*The sshd configuration files
+          are as before the run\.
+
+    - name: Check that the files and the command line of sshd are unchanged
+      ansible.builtin.include_tasks: ../resources/tasks/unchanged.yml
+
+    - name: Remove the ECDSA HostKey line from /etc/ssh/sshd_config
+      ansible.builtin.lineinfile:
+        path: /etc/ssh/sshd_config
+        line: HostKey /etc/ssh/ssh_host_ecdsa_key
+        state: absent
+
+    - name: Remove 05-host-key.conf
+      ansible.builtin.file:
+        path: /etc/ssh/sshd_config.d/05-host-key.conf
+        state: absent

@@ -1,0 +1,141 @@
+---
+# The reload of the role fails after sshd got the configuration of the role.
+# The rollback must restore the files. It must reload sshd with them only if
+# "sshd -t" accepts them. The first run restores valid files, and the second
+# run restores files that "sshd -t" rejects.
+- name: Roll back on el10 after a reload that fails
+  hosts: el10
+  tasks:
+    - name: Give the host the stock configuration
+      ansible.builtin.include_tasks: ../resources/tasks/stock_configuration.yml
+
+    - name: Create the drop-in directory of the sshd unit
+      ansible.builtin.file:
+        path: /etc/systemd/system/sshd.service.d
+        state: directory
+        mode: "0755"
+
+    # systemd runs this ExecReload line after the "kill -HUP" of the stock unit.
+    # So the reload of the role sends SIGHUP, and sshd loads the files of the
+    # role. Then this line fails once, and the reload of the rollback works.
+    - name: Make the next reload of sshd fail once, after the SIGHUP
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/sshd.service.d/sshd-test.conf
+        content: |
+          [Service]
+          ExecReload=/bin/sh -c "if [ -e /run/sshd-test-fail-once ]; then rm /run/sshd-test-fail-once; exit 1; fi"
+        mode: "0644"
+
+    - name: Reload the units of systemd and restart sshd with the drop-in
+      ansible.builtin.systemd_service:
+        name: sshd
+        state: restarted
+        daemon_reload: true
+
+    - name: Create the file that makes the reload fail
+      ansible.builtin.file:
+        path: /run/sshd-test-fail-once
+        state: touch
+        mode: "0644"
+
+    - name: Record the state before the first run
+      ansible.builtin.include_tasks: ../resources/tasks/snapshot.yml
+
+    - name: Run the role, which must fail at the reload of sshd
+      ansible.builtin.include_tasks: ../resources/tasks/role_must_fail.yml
+      vars:
+        sshd_test_failed_task: Stop with the original error
+        sshd_test_fails_after_apply: true
+        sshd_test_failure: >-
+          "Apply the configuration to sshd" failed: .*The sshd configuration files are as before the run\.
+
+    - name: Check that the files and the command line of sshd are unchanged
+      ansible.builtin.include_tasks: ../resources/tasks/unchanged.yml
+
+    # sshd got the configuration of the role with the failed reload. Without
+    # the reload of the rollback, sshd would reject the weak key exchange.
+    - name: Check that sshd runs the restored configuration
+      ansible.builtin.include_tasks: ../resources/tasks/ssh_client.yml
+      vars:
+        sshd_test_ssh_checks: "{{ sshd_test_weak_kex_accepted }}"
+
+    # The failed reload of the first run removed the file.
+    - name: Create the file that makes the reload fail again
+      ansible.builtin.file:
+        path: /run/sshd-test-fail-once
+        state: touch
+        mode: "0644"
+
+    # A drop-in of an earlier version of the role, after an upgrade of
+    # OpenSSH. OpenSSH 8.0 knows this key exchange, and the OpenSSH 9.9 of el10
+    # does not. sshd cannot start with this file, but the running sshd keeps
+    # the restored stock configuration. The mode 0644 and group adm of the file
+    # differ from the 0600 and root of the role, so unchanged.yml shows that
+    # the rollback restores them.
+    - name: Write a drop-in of the role that "sshd -t" rejects
+      ansible.builtin.copy:
+        dest: "{{ sshd_test_dropin }}"
+        content: "KexAlgorithms sntrup4591761x25519-sha512@tinyssh.org\n"
+        owner: root
+        group: adm
+        mode: "0644"
+
+    - name: Record the state before the second run
+      ansible.builtin.include_tasks: ../resources/tasks/snapshot.yml
+
+    # The rollback writes a regular file in place of a symlink, with the
+    # content, mode, owner and group of the link target. So the play makes the
+    # drop-in a symlink only after the snapshot, and unchanged.yml expects the
+    # file again. If the role read the mode of the link itself, the file would
+    # come back with the mode 0777.
+    - name: Replace the drop-in with a symlink to the same file
+      ansible.builtin.shell: >-
+        mv {{ sshd_test_dropin }} /etc/ssh/sshd-test-link-target &&
+        ln -s /etc/ssh/sshd-test-link-target {{ sshd_test_dropin }}
+      changed_when: true
+
+    - name: Run the role, which must fail at the reload of sshd and must not apply the restored files
+      ansible.builtin.include_tasks: ../resources/tasks/role_must_fail.yml
+      vars:
+        sshd_test_failed_task: Stop with the original error
+        sshd_test_fails_after_apply: true
+        sshd_test_failure: >-
+          "Apply the configuration to sshd" failed: .*The sshd configuration files are as before the run\.
+          "sshd -t" rejects the restored files, so the role did not apply them to sshd\.
+
+    # The command line check also fails if sshd stopped, because a stopped
+    # unit has no main process.
+    - name: Check that the files and the command line of sshd are unchanged after the second run
+      ansible.builtin.include_tasks: ../resources/tasks/unchanged.yml
+
+    # sshd got the configuration of the role with the failed reload. The
+    # reload of sshd.service only sends SIGHUP. After a reload with the
+    # restored files, sshd would reject them and stop.
+    - name: Check that sshd still runs the configuration of the role
+      ansible.builtin.include_tasks: ../resources/tasks/ssh_client.yml
+      vars:
+        sshd_test_ssh_checks: "{{ sshd_test_weak_kex_rejected }}"
+
+    # sshd cannot start with this drop-in, so the play removes it before the
+    # restart.
+    - name: Remove the drop-in that "sshd -t" rejects, and the target of the symlink
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ sshd_test_dropin }}"
+        - /etc/ssh/sshd-test-link-target
+
+    - name: Remove the drop-in directory of the sshd unit
+      ansible.builtin.file:
+        path: /etc/systemd/system/sshd.service.d
+        state: absent
+
+    - name: Reload the units of systemd and restart sshd without the drop-in
+      ansible.builtin.systemd_service:
+        name: sshd
+        state: restarted
+        daemon_reload: true
+
+    - name: Run the role to restore the hardened configuration
+      ansible.builtin.include_tasks: ../resources/tasks/restore.yml

@@ -1,0 +1,44 @@
+---
+# Checks that the host is in the state of its baseline, which certificates.yml
+# of the default scenario stores on the controller. Each scenario must leave
+# the host in this state. Also checks that systemd-run left no transient
+# units: the role runs it with --collect, which removes them, also after a
+# failure.
+- name: Look for the baseline of the host
+  ansible.builtin.stat:
+    path: "{{ sshd_test_work_dir }}/baseline/{{ inventory_hostname }}.json"
+  register: sshd_test_baseline_file
+  delegate_to: localhost
+
+- name: Check that the default scenario stored the baseline of the host
+  ansible.builtin.assert:
+    that:
+      - sshd_test_baseline_file['stat']['exists']
+    fail_msg: >-
+      {{ inventory_hostname }} has no baseline. Run the default scenario first, for example with
+      "molecule test --all" or "molecule test -s default -s {{ lookup('ansible.builtin.env', 'MOLECULE_SCENARIO_NAME') }}".
+    quiet: true
+
+- name: Read the state of the host
+  ansible.builtin.include_tasks: state.yml
+
+- name: Check that the host is in the state of its baseline
+  ansible.builtin.assert:
+    that:
+      - sshd_test_state == sshd_test_expected_state
+    fail_msg: "{{ inventory_hostname }} differs from its baseline: {{ sshd_test_state_diff }}"
+    quiet: true
+  vars:
+    sshd_test_expected_state: "{{ lookup('ansible.builtin.file', sshd_test_baseline_file['stat']['path']) | from_json }}"
+
+- name: Read the units of systemd
+  ansible.builtin.service_facts:
+
+- name: Check that no transient unit of systemd-run is left
+  ansible.builtin.assert:
+    that:
+      - sshd_test_transient_units | length == 0
+    fail_msg: "Transient units are left: {{ sshd_test_transient_units | join(', ') }}"
+    quiet: true
+  vars:
+    sshd_test_transient_units: "{{ ansible_facts['services'].keys() | select('match', 'run-.*\\.service$') | list }}"

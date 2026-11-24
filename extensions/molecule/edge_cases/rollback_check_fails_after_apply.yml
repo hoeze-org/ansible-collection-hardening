@@ -1,0 +1,108 @@
+---
+# sshd gets the configuration of the role, but then it offers other ciphers,
+# because its command line wins over the files. The role does not see the
+# command line before the apply, so the reload works, and the check after it
+# fails. The rollback must apply the restored files again. A second run then
+# fails before its apply. u2204 keeps the drop-in of the role, so the files do
+# not change.
+- name: Roll back on u2204 after a reload, when sshd started with an option that the files no longer have
+  hosts: u2204
+  tasks:
+    - name: Add a cipher option to SSHD_OPTS in /etc/default/ssh
+      ansible.builtin.lineinfile:
+        path: /etc/default/ssh
+        line: SSHD_OPTS=-oCiphers=aes128-ctr
+
+    - name: Restart ssh with the cipher option
+      ansible.builtin.systemd_service:
+        name: ssh
+        state: restarted
+
+    # sshd keeps the option on its command line.
+    - name: Remove the cipher option from /etc/default/ssh
+      ansible.builtin.lineinfile:
+        path: /etc/default/ssh
+        line: SSHD_OPTS=-oCiphers=aes128-ctr
+        state: absent
+
+    - name: Record the state before the first run
+      ansible.builtin.include_tasks: ../resources/tasks/snapshot.yml
+
+    - name: Read the time on the host before the first run
+      ansible.builtin.command:
+        argv: [date, +%s]
+      register: sshd_test_run_start
+      changed_when: false
+
+    # A reload keeps the command line, so the role must ask for a restart.
+    - name: Run the role, which must fail at the check of the running sshd
+      ansible.builtin.include_tasks: ../resources/tasks/role_must_fail.yml
+      vars:
+        sshd_test_failed_task: Stop with the original error
+        sshd_test_fails_after_apply: true
+        sshd_test_failure: >-
+          "Check that the running sshd offers the role.s lists" failed: The running sshd
+          does not use the new configuration\..*no matching key exchange method.*Lists that
+          differ from the role.s lists: Ciphers: aes128-ctr\..*On a reload, sshd keeps its
+          command line\..*restart ssh and run the role again\..*The sshd configuration
+          files are as before the run\.
+
+    - name: Check that the files and the command line of sshd are unchanged
+      ansible.builtin.include_tasks: ../resources/tasks/unchanged.yml
+
+    # The first run applied the configuration, and a registered result lasts
+    # for the whole play. The second run fails before its apply. sshd cannot
+    # load the missing host key, so the validation of the drop-in fails, and
+    # the role writes no file. The rollback of the second run must not reload
+    # sshd because of the apply of the first run.
+    - name: Run the role with a missing host key, which must fail at the write of the drop-in
+      ansible.builtin.include_tasks: ../resources/tasks/role_must_fail.yml
+      vars:
+        sshd_crypto_host_keys: [/etc/ssh/ssh_host_missing_key]
+        sshd_test_failed_task: Stop with the original error
+        sshd_test_failure: >-
+          "Write the sshd hardening configuration" failed: failed to validate.*no hostkeys available.*The sshd
+          configuration files are as before the run\.
+
+    - name: Check that the files and the command line of sshd are unchanged after the second run
+      ansible.builtin.include_tasks: ../resources/tasks/unchanged.yml
+
+    - name: Read the messages of the ssh unit since the first run started
+      ansible.builtin.command:
+        argv:
+          - journalctl
+          - --unit=ssh
+          - --since=@{{ sshd_test_run_start['stdout'] }}
+          - --output=cat
+          - --no-pager
+      register: sshd_test_journal
+      changed_when: false
+
+    # The first run reloads sshd with the configuration of the role and then
+    # with the restored configuration. The files are the same before and after
+    # the run, and sshd offers the same lists after each reload. So only the
+    # log shows the second reload. A third reload would come from the rollback
+    # of the second run.
+    - name: Check that the first run reloaded sshd twice and the second run did not reload it
+      ansible.builtin.assert:
+        that:
+          - sshd_test_reloads | length == 2
+        fail_msg: "Expected 2 reloads of sshd since the first run started, got {{ sshd_test_reloads | length }}"
+        quiet: true
+      vars:
+        sshd_test_reloads: "{{ sshd_test_journal['stdout_lines'] | select('equalto', 'Received SIGHUP; restarting.') | list }}"
+
+    - name: Restart ssh without the cipher option
+      ansible.builtin.systemd_service:
+        name: ssh
+        state: restarted
+
+    - name: Record the state before the run after the restart
+      ansible.builtin.include_tasks: ../resources/tasks/snapshot.yml
+
+    - name: Run the role after the restart
+      ansible.builtin.include_role:
+        name: hoeze.hardening.sshd_crypto
+
+    - name: Check that the run after the restart changes nothing
+      ansible.builtin.include_tasks: ../resources/tasks/no_change.yml

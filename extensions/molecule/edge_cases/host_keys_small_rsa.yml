@@ -1,0 +1,33 @@
+---
+# An RSA host key with 1024 bits, below sshd_crypto_required_rsa_size. The
+# role must fail before it changes anything, with a message that names the
+# file. The role reads the size of each key of sshd_crypto_host_keys from its
+# .pub file, so the key can be outside /etc/ssh.
+- name: Run the role with a 1024-bit RSA host key
+  hosts: deb12
+  tasks:
+    - name: Create an RSA host key with 1024 bits in /root
+      ansible.builtin.command:
+        argv: [ssh-keygen, -q, -t, rsa, -b, "1024", -N, "", -C, sshd-test-small-host-key, -f, /root/ssh_host_small_rsa_key]
+        creates: /root/ssh_host_small_rsa_key
+
+    - name: Record the state before the run
+      ansible.builtin.include_tasks: ../resources/tasks/snapshot.yml
+
+    - name: Check that the role stops before any change because of the small RSA host key
+      ansible.builtin.include_tasks: ../resources/tasks/role_must_fail.yml
+      vars:
+        sshd_crypto_host_keys: [/etc/ssh/ssh_host_ed25519_key, /root/ssh_host_small_rsa_key]
+        sshd_test_failed_task: Check that the RSA host keys are not smaller than sshd_crypto_required_rsa_size
+        sshd_test_failure: >-
+          fewer bits than sshd_crypto_required_rsa_size \(2048\): /root/ssh_host_small_rsa_key \(1024 bits\)\..*The
+          role changes nothing\..*ssh-keygen -t rsa -b 3072 -N '' -f <key>\..*The fingerprint of the host key changes\.
+
+    - name: Check that the files and the command line of sshd are unchanged
+      ansible.builtin.include_tasks: ../resources/tasks/unchanged.yml
+
+    - name: Remove the RSA host key with 1024 bits
+      ansible.builtin.file:
+        path: /root/{{ item }}
+        state: absent
+      loop: [ssh_host_small_rsa_key, ssh_host_small_rsa_key.pub]
