@@ -1,0 +1,8 @@
+# The integration job of ansible-test.yml installs molecule.txt. pip-compile
+# generates it from this file, with hashes. molecule.txt also pins
+# ansible-core, because molecule depends on it. The job then installs
+# ansible-core from the branch of its matrix, so that this ansible-core
+# replaces the pinned one. To generate molecule.txt again, run the command in
+# its header in this directory, with pip-tools 7.6 on Python 3.13. Dependabot
+# takes the Python version from that header.
+molecule

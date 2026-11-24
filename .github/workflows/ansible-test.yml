@@ -1,0 +1,164 @@
+---
+# Branch protection requires only the "check" job of this workflow. alls-green
+# makes it fail if a sanity, integration or docsite job fails.
+# See https://github.com/marketplace/actions/alls-green#gotchas for detail.
+
+name: CI
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  # Run once a week (Mondays at 06:00 UTC), so that new commits on the
+  # stable-2.X branches of ansible-core get tested even without commits here.
+  schedule:
+    - cron: '0 6 * * 1'
+
+concurrency:
+  group: >-
+    ${{ github.workflow }}-${{
+      github.event.pull_request.number || github.sha
+    }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  sanity:
+    name: Sanity (Ⓐ${{ matrix.ansible }})
+    strategy:
+      fail-fast: false
+      matrix:
+        ansible:
+          # Sanity is tested against the lowest and the highest ansible-core
+          # series that the collection supports. Unreleased branches (`devel`,
+          # `milestone`) are deliberately not tested: they fail as new sanity
+          # tests land, which is churn rather than signal for this collection.
+          - stable-2.20
+          - stable-2.22
+
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Perform sanity testing
+        uses: ansible-community/ansible-test-gh-action@6ded727edb598e670ac056a8e680ca4050bac0a3 # v1.18.0
+        with:
+          ansible-core-version: ${{ matrix.ansible }}
+          testing-type: sanity
+
+  # ansible-test has no RHEL or Debian containers, and its --remote option
+  # needs an Ansible Core CI key. So this job runs the Molecule scenarios of
+  # extensions/molecule directly on the runner. The scenarios run the role in
+  # podman containers with systemd. The containers provide the target Python
+  # versions.
+  integration:
+    runs-on: ubuntu-latest
+    # A job builds one image and runs all scenarios on one supported system,
+    # one after the other. Each scenario starts several ansible-playbook runs.
+    # The limit leaves room for slow package mirrors in the image build. It
+    # stops a hung run long before the default of 6 hours.
+    timeout-minutes: 30
+
+    name: Molecule (${{ matrix.distro }}, Ⓐ${{ matrix.ansible }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # One job per supported system, so that a failed job names the
+        # system. MOLECULE_DISTRO limits the scenarios to its container.
+        distro:
+          - el9
+          - el10
+          - deb12
+          - deb13
+          - u2204
+          - u2404
+          - u2604
+        ansible:
+          - stable-2.20
+          - stable-2.22
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          # The controller Python that all tested ansible-core branches support
+          python-version: '3.13'
+
+      - name: Install Molecule
+        run: >-
+          pip install --disable-pip-version-check --require-hashes
+          -r .github/requirements/molecule.txt
+
+      # After Molecule, so that this ansible-core replaces the one that
+      # molecule.txt pins.
+      - name: Install ansible-core ${{ matrix.ansible }}
+        run: >-
+          pip install --disable-pip-version-check
+          https://github.com/ansible/ansible/archive/${{ matrix.ansible }}.tar.gz
+
+      - name: Install the collections of the scenarios
+        run: >-
+          ansible-galaxy collection install
+          -r extensions/molecule/requirements.yml
+
+      - name: Run the Molecule scenarios
+        # Rootless podman on the Ubuntu runner needs cgroup delegation for
+        # systemd, and meets the AppArmor restriction of unprivileged user
+        # namespaces. PODMAN_ROOTFUL makes the scenarios run podman as root.
+        env:
+          MOLECULE_DISTRO: ${{ matrix.distro }}
+          PODMAN_ROOTFUL: 'true'
+          ANSIBLE_LOG_PATH: ${{ runner.temp }}/ansible.log
+        run: molecule test --all
+
+      - name: Upload the Ansible log
+        # A run stopped by timeout-minutes ends as cancelled, not as failed.
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: molecule-${{ matrix.distro }}-${{ matrix.ansible }}
+          path: ${{ runner.temp }}/ansible.log
+
+  docsite:
+    name: Lint the collection docs
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.13'
+
+      - name: Install ansible-core and antsibull-docs
+        run: >-
+          pip install --disable-pip-version-check --require-hashes
+          -r .github/requirements/docs.txt
+
+      - name: Run collection docs linter
+        run: antsibull-docs lint-collection-docs . --plugin-docs
+
+  check:  # This job does nothing and is only used for the branch protection.
+    if: always()
+
+    needs:
+      - sanity
+      - integration
+      - docsite
+
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Decide whether the needed jobs succeeded or failed
+        uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # v1.3.0
+        with:
+          jobs: ${{ toJSON(needs) }}

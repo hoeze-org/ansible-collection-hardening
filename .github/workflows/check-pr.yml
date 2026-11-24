@@ -1,0 +1,52 @@
+---
+name: PR Title Lint
+
+# SECURITY NOTE: This workflow uses `pull_request_target` for two reasons.
+# First, it runs in the context of the default branch. So the lint rules come
+# from there, and a PR cannot change the rules that check its own title.
+# Second, a `pull_request` run from a fork may need the approval of a
+# maintainer. GitHub runs this workflow without that approval, so the
+# required check does not wait for it.
+#
+# `pull_request_target` runs with the secrets of this repository. That is
+# only safe because this workflow:
+#   - never checks out or executes PR code (no actions/checkout),
+#   - never interpolates PR-controlled data (title, body, branch name)
+#     into `run:` scripts,
+#   - grants nothing by default (`permissions: {}` below), so its only job
+#     opts in to `pull-requests: read` and nothing else.
+#
+# DO NOT add a checkout of PR code or run any PR-provided content here.
+# Doing so would let a fork run its own code with the secrets and the cache
+# of this repository ("pwn request"). If code from the PR ever needs to be
+# tested, use a separate workflow with the plain `pull_request` trigger.
+on:
+  pull_request_target: # zizmor: ignore[dangerous-triggers] runs no PR code, see SECURITY NOTE
+    types:
+      - opened
+      - edited
+      - synchronize
+      - reopened
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  conventional-title:
+    name: PR Title Lint
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read # read the PR title
+    steps:
+      - uses: amannn/action-semantic-pull-request@48f256284bd46cdaab1048c3721360e808335d50 # v6.1.1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          subjectPattern: ^[a-z].+[^.]$
+          subjectPatternError: |
+            The subject must start with a lowercase letter and must not end
+            with a period.
+            Got: "{subject}"

@@ -1,0 +1,33 @@
+version: 2
+
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    # Wait a week before Dependabot proposes a new release, so that a
+    # compromised release is more likely to be found and pulled first.
+    cooldown:
+      default-days: 7
+    # Actions are pinned to commit SHAs, so Dependabot is what keeps them
+    # current. The `ci` prefix makes its PR titles pass the Conventional
+    # Commits title lint, and keeps the bumps out of the changelog.
+    commit-message:
+      prefix: ci
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+
+  - package-ecosystem: pip
+    directory: /.github/requirements
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: ci
+    groups:
+      pip:
+        patterns:
+          - "*"
