@@ -1,0 +1,6 @@
+# The publish job installs publish.txt. pip-compile generates it from this
+# file, with hashes. Keep ansible-core on the newest series in the CI matrix
+# of ansible-test.yml. To generate publish.txt again, run the command in its
+# header in this directory, with pip-tools 7.6 on Python 3.13. Dependabot
+# takes the Python version from that header.
+ansible-core~=2.22.0

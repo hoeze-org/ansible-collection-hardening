@@ -31,3 +31,11 @@ updates:
       pip:
         patterns:
           - "*"
+    ignore:
+      # Keep ansible-core on the series of publish.in and docs.in. Move it to a
+      # new series by hand, when the CI matrix in ansible-test.yml gets that
+      # series.
+      - dependency-name: ansible-core
+        update-types:
+          - version-update:semver-major
+          - version-update:semver-minor

@@ -1,7 +1,7 @@
 ---
 namespace: hoeze
 name: hardening
-version: 0.1.0
+version: 0.1.0 # x-release-please-version
 readme: README.md
 authors:
   - Florian R. Hölzlwimmer (github.com/hoeze)
@@ -21,7 +21,9 @@ build_ignore:
   - .ansible
   - .github
   - .gitignore
+  - .release-please-manifest.json
   - ansible.cfg
   # The Molecule scenarios are test infrastructure. They need podman and a
   # checkout of this repository.
   - extensions
+  - release-please-config.json

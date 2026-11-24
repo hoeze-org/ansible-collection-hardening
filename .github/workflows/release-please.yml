@@ -1,0 +1,41 @@
+---
+name: Release Please
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  release-please:
+    name: Release Please
+    runs-on: ubuntu-latest
+    # One release-please run at a time. The group is on this job only. A group
+    # on the whole workflow would stay taken while the publish job waits for an
+    # approval, and that can take days.
+    concurrency:
+      group: release-please
+      cancel-in-progress: false
+    permissions:
+      contents: write # create the release commit, tag and GitHub release
+      pull-requests: write # open and update the release pull request
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        id: release
+
+  publish:
+    name: Publish to Ansible Galaxy
+    needs: release-please
+    if: ${{ needs.release-please.outputs.release_created }}
+    # A release created with GITHUB_TOKEN does not emit a `release: published`
+    # event, so publishing is called directly here rather than triggered by it.
+    # publish.yml reads GALAXY_API_KEY from its environment, so it needs no
+    # secrets from here.
+    permissions:
+      contents: read
+    uses: ./.github/workflows/publish.yml
+    with:
+      ref: ${{ needs.release-please.outputs.tag_name }}

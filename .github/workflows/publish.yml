@@ -1,0 +1,83 @@
+---
+name: Publish to Ansible Galaxy
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Release tag to build and publish, for example v1.2.3.
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Release tag to build and publish, for example v1.2.3.
+        required: true
+        type: string
+
+jobs:
+  deploy:
+    name: Build and publish to Ansible Galaxy
+    runs-on: ubuntu-latest
+    # GALAXY_API_KEY is a secret of this environment. Its required reviewers
+    # approve each upload.
+    environment: galaxy
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # A short ref matches a branch before a tag. refs/tags/ takes only
+          # the tag.
+          ref: refs/tags/${{ inputs.ref }}
+          # Fetch all branches, so that the check below can find origin/main.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.13'
+
+      # publish.txt pins each package to one version and its hashes. So a new
+      # or changed release on PyPI cannot get into the publish step, which has
+      # GALAXY_API_KEY.
+      - name: Install ansible-core
+        run: >-
+          pip install --disable-pip-version-check --require-hashes
+          -r .github/requirements/publish.txt
+
+      # Outside the collection root, so that the tarball has no dist/ entry.
+      - name: Build the collection
+        run: ansible-galaxy collection build --output-path "$RUNNER_TEMP/dist"
+
+      # The deployment branch policy of the environment checks the branch the
+      # run starts from, not inputs.ref. This check stops a wrong ref before it
+      # uses up a version on Ansible Galaxy. The build names the tarball after
+      # the version in galaxy.yml.
+      - name: Check the ref against main and galaxy.yml
+        env:
+          REF: ${{ inputs.ref }}
+        run: |
+          pattern='^v[0-9]+\.[0-9]+\.[0-9]+$'
+          if [[ ! "$REF" =~ $pattern ]]; then
+            echo "::error::The ref must look like v1.2.3, got: $REF"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::$REF is not on main"
+            exit 1
+          fi
+          if [ ! -f "$RUNNER_TEMP/dist/hoeze-hardening-${REF#v}.tar.gz" ]; then
+            echo "::error::$REF does not match the version in galaxy.yml"
+            exit 1
+          fi
+
+      - name: Publish the collection to Ansible Galaxy
+        env:
+          GALAXY_API_KEY: ${{ secrets.GALAXY_API_KEY }}
+          REF: ${{ inputs.ref }}
+        run: >-
+          ansible-galaxy collection publish
+          "$RUNNER_TEMP/dist/hoeze-hardening-${REF#v}.tar.gz"
+          --api-key "$GALAXY_API_KEY"
