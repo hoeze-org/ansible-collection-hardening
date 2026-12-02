@@ -32,10 +32,12 @@ jobs:
     if: ${{ needs.release-please.outputs.release_created }}
     # A release created with GITHUB_TOKEN does not emit a `release: published`
     # event, so publishing is called directly here rather than triggered by it.
-    # publish.yml reads GALAXY_API_KEY from its environment, so it needs no
-    # secrets from here.
     permissions:
       contents: read
     uses: ./.github/workflows/publish.yml
     with:
       ref: ${{ needs.release-please.outputs.tag_name }}
+    # The caller must pass even an environment secret. Otherwise it is empty
+    # in publish.yml, and the run shows no error.
+    secrets:
+      GALAXY_API_KEY: ${{ secrets.GALAXY_API_KEY }}
