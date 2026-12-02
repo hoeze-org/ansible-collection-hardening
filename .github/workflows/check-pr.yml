@@ -7,6 +7,8 @@ name: PR Title Lint
 # Second, a `pull_request` run from a fork may need the approval of a
 # maintainer. GitHub runs this workflow without that approval, so the
 # required check does not wait for it.
+# A `merge_group` run takes this file from the merge group commit, which a
+# maintainer queued. That run skips the lint step and so runs nothing.
 #
 # `pull_request_target` runs with the secrets of this repository. That is
 # only safe because this workflow:
@@ -27,9 +29,17 @@ on:
       - edited
       - synchronize
       - reopened
+  # The merge queue waits for the required "PR Title Lint" job on the merge
+  # group commit, so the job must run there too.
+  merge_group:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  # A merge_group event has no pull request number. github.sha is then the
+  # head commit of the merge group, so merge groups do not cancel each other.
+  group: >-
+    ${{ github.workflow }}-${{
+      github.event.pull_request.number || github.sha
+    }}
   cancel-in-progress: true
 
 permissions: {}
@@ -41,7 +51,11 @@ jobs:
     permissions:
       pull-requests: read # read the PR title
     steps:
+      # The title already passed this lint on the pull request, and the
+      # action needs a pull request. So a merge group run skips the step, and
+      # the job reports success.
       - uses: amannn/action-semantic-pull-request@48f256284bd46cdaab1048c3721360e808335d50 # v6.1.1
+        if: github.event_name != 'merge_group'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
