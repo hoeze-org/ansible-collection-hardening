@@ -4,10 +4,11 @@
 # See https://github.com/marketplace/actions/alls-green#gotchas for detail.
 
 name: CI
+# No run on a push to main. The merge queue tests the merge group commit, and
+# main then points at that same commit. So a push run would repeat the merge
+# group run. The weekly schedule still tests main against new commits of
+# ansible-core.
 on:
-  push:
-    branches:
-      - main
   pull_request:
   # The merge queue waits for the required "check" job on the merge group
   # commit, so the job must run there too.
