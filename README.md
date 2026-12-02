@@ -21,7 +21,7 @@ Read [CONTRIBUTING.md](https://github.com/hoeze-org/ansible-collection-hardening
 
 ## Tested with Ansible
 
-CI tests this collection against ansible-core 2.20 and 2.22 on each pull request, on each push to main and once a week. These are the lowest and the highest supported ansible-core series.
+CI tests this collection against ansible-core 2.20 and 2.22 on each pull request, in the merge queue and once a week. These are the lowest and the highest supported ansible-core series.
 
 The integration tests are Molecule scenarios. They run each role against systemd containers of all supported systems. See [CONTRIBUTING.md](https://github.com/hoeze-org/ansible-collection-hardening/blob/main/CONTRIBUTING.md#tests).
 
