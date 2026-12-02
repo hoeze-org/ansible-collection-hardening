@@ -1,11 +1,12 @@
----
 namespace: hoeze
 name: hardening
-version: 0.1.0 # x-release-please-version
+version: 0.1.0
 readme: README.md
 authors:
   - Florian R. Hölzlwimmer (github.com/hoeze)
-description: Roles that harden Linux services. The sshd_crypto role restricts the algorithms of the OpenSSH server to ones without NIST curves, SHA-1 and CBC.
+description: >-
+  Roles that harden Linux services. The sshd_crypto role restricts the
+  algorithms of the OpenSSH server to ones without NIST curves, SHA-1 and CBC.
 license_file: LICENSE
 tags:
   - security
@@ -23,7 +24,5 @@ build_ignore:
   - .gitignore
   - .release-please-manifest.json
   - ansible.cfg
-  # The Molecule scenarios are test infrastructure. They need podman and a
-  # checkout of this repository.
   - extensions
   - release-please-config.json
