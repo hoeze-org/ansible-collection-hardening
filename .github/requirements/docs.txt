@@ -197,9 +197,9 @@ annotated-types==0.8.0 \
     # via
     #   antsibull-changelog
     #   pydantic
-ansible-core==2.22.0 \
-    --hash=sha256:8285d4cc81c3e3eb2d954e75531724fe0ae154d228475638123451f034a74657 \
-    --hash=sha256:bf50b4a0cfa985e30585c7ba301897ea7050d224ca49d2816cab10e33a160e1c
+ansible-core==2.22.1 \
+    --hash=sha256:12faa3d9d61e4334bc8b38be6bb896196feafd240778c119f31e901329a79b59 \
+    --hash=sha256:6e6d1a811f23e811b3279ffc18d856a885647402f60d342276885ba9d5e70475
     # via -r docs.in
 ansible-pygments==0.1.2 \
     --hash=sha256:0be5c7a99c15ac3a28905052705e1eb9d0eec9a4f5135ca35c8547e983a82382 \
@@ -213,9 +213,9 @@ antsibull-core==3.6.0 \
     --hash=sha256:3e07400d718485febd5ca556b8e5ec9383797f5d7c795bfa00c6ed00d399b688 \
     --hash=sha256:9d244163b625d35bf937fe3c124bc27550f41740f3e794bd5da3929d9fc26ba1
     # via antsibull-docs
-antsibull-docs==2.29.2 \
-    --hash=sha256:c580fba3354591e4fbf7b68ca4f6871eea30554aa02f839ad9d27bdb1e23f1e3 \
-    --hash=sha256:d8deac4d744bc6b925ab0807d042dacc9881bba5c0fe4e3dff30bf8bb58ec2a7
+antsibull-docs==2.30.0 \
+    --hash=sha256:12723fea560cc9f09bde5fe4f4ad15525ab2a777097f7eb3500f5d6b4c571d99 \
+    --hash=sha256:174e2ea2d22528ab62e43b2b03ac631e497c0de5d5d96ba023932646e01b678d
     # via -r docs.in
 antsibull-docs-loader==1.0.0 \
     --hash=sha256:92ec1647c24e9006efe7bb7525f3087b9ac70c878da2f2a1b105e7485fd7b240 \
